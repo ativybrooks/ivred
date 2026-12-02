@@ -1223,7 +1223,7 @@ impl IvredApp {
             });
             ui.horizontal(|ui| {
                 ui.label("Pages:");
-                for images in [flatten::PageImages::Jpeg, flatten::PageImages::Lossless] {
+                for images in [flatten::PageImages::Auto, flatten::PageImages::Jpeg, flatten::PageImages::Lossless] {
                     ui.radio_value(&mut self.pdf_export.images, images, images.label());
                 }
             });

@@ -32,8 +32,8 @@ the pixels, and a **new** PDF is written with one image per page.
   fields stop working, accessibility tags are lost, vector content becomes
   pixels, and the file is usually larger. A quality setting picks the
   resolution (150, 200 or 300 dpi) and the encoding per page (JPEG,
-  smaller; or PNG/Flate, lossless). Output sizes for the harness PDFs will
-  be reported in M4.
+  smaller; or PNG/Flate, lossless). Output sizes for the harness PDFs are
+  below.
 - **What it can't fix:** a secret ivred didn't detect stays visible in the
   image, exactly as with screenshots. Detection, the unread-area warning
   and the verification re-scan (M5) address that.
@@ -140,3 +140,26 @@ test that every box width is a step multiple or reaches the line end.
   chosen in the Save dialog.
 - `tools/check_pdf_leaks.py` runs on every harness export: all visible
   secrets and all hidden traps must be unrecoverable.
+
+## Measured (M4)
+
+On the harness PDFs (60 synthetic PDFs plus 18 realistic scans, 2
+password-protected files excluded), per page, with the export's own time:
+
+| Setting | Text pages | Scanned pages |
+|---|---:|---:|
+| 150 dpi JPEG | 166 KB, 100 ms | 244 KB, 136 ms |
+| 150 dpi lossless | 91 KB, 75 ms | 811 KB, 329 ms |
+| 200 dpi JPEG | 254 KB, 158 ms | 406 KB, 196 ms |
+| 200 dpi lossless | 131 KB, 99 ms | 1405 KB, 474 ms |
+| 300 dpi JPEG | 476 KB, 337 ms | 811 KB, 371 ms |
+| 300 dpi lossless | 210 KB, 197 ms | 2735 KB, 885 ms |
+| **150 dpi, smaller per page** | 91 KB, 117 ms | 228 KB, 318 ms |
+| **200 dpi, smaller per page (default)** | 131 KB, 199 ms | 381 KB, 527 ms |
+| **300 dpi, smaller per page** | 210 KB, 420 ms | 748 KB, 1030 ms |
+
+Originals: ~15 KB per text page, ~620 KB per scanned page. Text pages
+compress better losslessly (they are mostly white), scans as JPEG, so the
+default encodes each page both ways and keeps the smaller.
+`tools/check_pdf_leaks.py` found nothing recoverable in any export, at every
+setting, with Hide length on or off.

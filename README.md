@@ -271,6 +271,20 @@ others; treat these numbers as a regression baseline, not a guarantee.
   the shrunk-screenshot case from 55.7% to 62.9%). Reading each image at its
   own, higher resolution was tried and dropped: at most +1 point, up to 3×
   slower. Better scan OCR is planned for v2.2. **Check scanned pages by eye.**
+- **Exported PDFs are page images.** To be sure nothing redacted survives,
+  ivred saves each page as a picture in a new file (see
+  [docs/pdf-export.md](docs/pdf-export.md)): text can no longer be selected,
+  searched or read aloud, links and form fields stop working, and the file is
+  usually **larger** for text documents. Measured on the synthetic PDFs
+  (Settings → PDF export; the default keeps whichever of JPEG and lossless
+  is smaller for each page):
+
+  | Resolution | Text pages (originals ~15 KB/page) | Scanned pages (originals ~620 KB/page) |
+  |---|---:|---:|
+  | 150 dpi | 91 KB/page (6×) | 228 KB/page (0.4×) |
+  | 200 dpi (default) | 131 KB/page (9×) | 381 KB/page (0.6×) |
+  | 300 dpi | 210 KB/page (14×) | 748 KB/page (1.2×) |
+
 - **A box's width reveals the length of what it hides.** With the font and
   size known from the rest of the page, a box's width narrows down what was
   under it: a short name or a long one, how many digits a number had, and

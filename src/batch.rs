@@ -32,7 +32,7 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// `--dpi N`, `--lossless`, `--hide-length`.
+    /// `--dpi N`, `--jpeg` or `--lossless` (default: smaller per page), `--hide-length`.
     pub fn from_args(args: &[String]) -> Result<Self, String> {
         let mut s = Self::default();
         let mut it = args.iter();
@@ -43,6 +43,7 @@ impl Settings {
                     s.flatten.dpi = n.ok_or(format!("--dpi takes one of {:?}", flatten::DPIS))?;
                 }
                 "--lossless" => s.flatten.images = flatten::PageImages::Lossless,
+                "--jpeg" => s.flatten.images = flatten::PageImages::Jpeg,
                 "--hide-length" => s.hide_length = true,
                 other => return Err(format!("unknown option {other}")),
             }

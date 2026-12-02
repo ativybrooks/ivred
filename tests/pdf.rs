@@ -425,7 +425,7 @@ fn flatten_writes_page_images_only() {
     let pages = boxes_for(&scans, value);
     assert!(pages.iter().all(|p| !p.boxes.is_empty()), "the value is on both pages");
 
-    for images in [flatten::PageImages::Jpeg, flatten::PageImages::Lossless] {
+    for images in [flatten::PageImages::Auto, flatten::PageImages::Jpeg, flatten::PageImages::Lossless] {
         for dpi in [150, 300] {
             let mut done = Vec::new();
             let options = flatten::Options { dpi, images };

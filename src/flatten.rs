@@ -21,8 +21,11 @@ pub const DEFAULT_DPI: u32 = 200;
 /// How each page image is stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PageImages {
-    /// Smaller files; lossy (the black boxes stay solid black).
+    /// Each page encoded both ways, the smaller kept: text pages (mostly
+    /// white) come out lossless, photos and scans as JPEG.
     #[default]
+    Auto,
+    /// Lossy (the black boxes stay solid black); smallest for scans.
     Jpeg,
     /// Lossless (Flate, as in PNG); larger files.
     Lossless,
@@ -31,8 +34,9 @@ pub enum PageImages {
 impl PageImages {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Jpeg => "JPEG (smaller)",
-            Self::Lossless => "Lossless (larger)",
+            Self::Auto => "Smaller per page",
+            Self::Jpeg => "JPEG",
+            Self::Lossless => "Lossless",
         }
     }
 }
@@ -136,6 +140,11 @@ fn encode(img: &Rgba, images: PageImages) -> Result<(Zeroizing<Vec<u8>>, Filter)
     match images {
         PageImages::Jpeg => {
             Ok((export::encode_image(img, Format::Jpg).map_err(FlattenError::Encode)?, Filter::DctDecode))
+        }
+        PageImages::Auto => {
+            let jpeg = encode(img, PageImages::Jpeg)?;
+            let flate = encode(img, PageImages::Lossless)?;
+            Ok(if flate.0.len() <= jpeg.0.len() { flate } else { jpeg })
         }
         PageImages::Lossless => {
             // PDFium renders onto white, so the alpha channel is always opaque.

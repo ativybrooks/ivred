@@ -13,7 +13,8 @@ fn main() -> eframe::Result {
     {
         let args: Vec<_> = std::env::args_os().collect();
         if args.get(1).is_some_and(|a| a == "--batch") {
-            let usage = "usage: ivred --batch <in_dir> <out_dir> [--dpi 150|200|300] [--lossless] [--hide-length]";
+            let usage =
+                "usage: ivred --batch <in_dir> <out_dir> [--dpi 150|200|300] [--jpeg|--lossless] [--hide-length]";
             let (Some(input), Some(output)) = (args.get(2), args.get(3)) else {
                 eprintln!("{usage}");
                 std::process::exit(2);
