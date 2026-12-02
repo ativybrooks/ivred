@@ -349,6 +349,12 @@ fn ocr_items(
                         o.m.confidence == Confidence::High
                             && new.boxes.iter().all(|b| o.boxes.iter().any(|a| covers(a, b)))
                     }) => {}
+                // On a PDF, an OCR reading inside a confident text-layer
+                // match (of any rule) is the same text misread: the file's
+                // own text is exact and that area is redacted already.
+                None if items[..fixed].iter().any(|o| {
+                    o.m.confidence == Confidence::High && new.boxes.iter().all(|b| o.boxes.iter().any(|a| covers(a, b)))
+                }) => {}
                 None => items.push(new),
             }
         }
@@ -538,6 +544,13 @@ mod tests {
                     text: Zeroizing::new("pic@example.org".into()),
                     rect: PixelRect::new(300.0, 100.0, 120.0, 12.0),
                 }],
+                // A pass misreading part of the e-mail as a phone number.
+                vec![
+                    OcrWord { text: Zeroizing::new("Tel".into()), rect: PixelRect::new(52.0, 1.0, 14.0, 10.0) },
+                    OcrWord { text: Zeroizing::new("+39".into()), rect: PixelRect::new(70.0, 1.0, 20.0, 10.0) },
+                    OcrWord { text: Zeroizing::new("347".into()), rect: PixelRect::new(94.0, 1.0, 20.0, 10.0) },
+                    OcrWord { text: Zeroizing::new("1234567".into()), rect: PixelRect::new(118.0, 1.0, 50.0, 10.0) },
+                ],
             ],
         };
         doc.set_page_scan(0, Ok((scan(text, chars), Ok(ocr))), &registry, |_| true);
@@ -552,6 +565,7 @@ mod tests {
         assert_eq!(doc.matched_str(emails[0]), "ma@example.com");
         assert_eq!(emails[1].text_idx, 1);
         assert_eq!(doc.matched_str(emails[1]), "pic@example.org");
+        assert!(!doc.items.iter().any(|i| i.m.rule_id == "phone"), "misread inside a text-layer match is dropped");
         let unread: Vec<&Item> = doc.items.iter().filter(|i| i.m.rule_id == UNREAD_RULE).collect();
         assert_eq!(unread.len(), 1, "the area over text-layer characters was read from the file");
         assert_eq!(unread[0].boxes[0].y, 150.0);
