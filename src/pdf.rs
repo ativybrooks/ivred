@@ -1,0 +1,194 @@
+//! PDF reading through PDFium (`pdfium.dll`, loaded at runtime).
+//!
+//! The DLL ships next to `ivred.exe`. It is loaded only by full path and only
+//! after its SHA-256 matches the pinned build fetched by
+//! `tools/fetch_pdfium.ps1`, so Windows never searches other folders for it
+//! and a different or modified `pdfium.dll` is refused.
+//!
+//! Documents are opened from memory: PDFium never touches the file system.
+//! Each function opens the document again. PDFium parses lazily, so that is
+//! cheap, and no PDFium state is kept between calls.
+//!
+//! PDFium's own internal buffers cannot be wiped; every copy ivred makes
+//! (text, rendered pixels) is held in zeroizing buffers.
+
+use crate::raster::{PixelRect, Rgba};
+use pdfium_render::prelude::*;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use zeroize::Zeroizing;
+
+/// The PDFium build ivred is tested with (bblanchon/pdfium-binaries).
+pub const PDFIUM_VERSION: &str = "chromium/8125";
+/// SHA-256 of that build's `bin/pdfium.dll`.
+pub const PDFIUM_SHA256: &str = "4b0dec92555d69437bef0df37be630181ab3e83a6823ca264ede355a4f2ef994";
+pub const PDFIUM_DLL: &str = "pdfium.dll";
+/// Largest PDF ivred opens.
+pub const MAX_PDF_BYTES: u64 = 200 * 1024 * 1024;
+/// Largest rendered page side, in pixels (memory guard for huge pages).
+const MAX_RENDER_SIDE: f32 = 12_000.0;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PdfError {
+    /// pdfium.dll is missing, the wrong build, or failed to load.
+    Unavailable(String),
+    /// Password-protected PDFs are not supported.
+    Encrypted,
+    Invalid(String),
+}
+
+impl std::fmt::Display for PdfError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable(why) => write!(f, "PDF support is unavailable: {why}"),
+            Self::Encrypted => f.write_str("This PDF is password-protected. Remove the password first, then open it."),
+            Self::Invalid(why) => write!(f, "Cannot read this PDF: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for PdfError {}
+
+static PDFIUM: OnceLock<Result<Pdfium, PdfError>> = OnceLock::new();
+
+/// Where `pdfium.dll` is looked for: next to the exe; in development and
+/// harness builds also the copy fetched into `vendor/`.
+fn default_locations() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(dir) = std::env::current_exe().ok().as_deref().and_then(Path::parent) {
+        paths.push(dir.join(PDFIUM_DLL));
+    }
+    #[cfg(any(debug_assertions, feature = "harness"))]
+    paths.push(vendored_dll());
+    paths
+}
+
+/// `vendor/pdfium/bin/pdfium.dll` in the source tree (see `tools/fetch_pdfium.ps1`).
+pub fn vendored_dll() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor").join("pdfium").join("bin").join(PDFIUM_DLL)
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Checks that `path` is the pinned PDFium build.
+pub fn check_dll(path: &Path) -> Result<(), PdfError> {
+    let bytes = std::fs::read(path).map_err(|e| PdfError::Unavailable(format!("{}: {e}", path.display())))?;
+    if sha256_hex(&bytes) != PDFIUM_SHA256 {
+        return Err(PdfError::Unavailable(format!(
+            "{} is not the expected PDFium build ({PDFIUM_VERSION}); reinstall ivred",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Checks the DLL's SHA-256, then binds to it by full path.
+fn bind(path: &Path) -> Result<Pdfium, PdfError> {
+    check_dll(path)?;
+    let bindings = Pdfium::bind_to_library(path).map_err(|e| PdfError::Unavailable(e.to_string()))?;
+    Ok(Pdfium::new(bindings))
+}
+
+/// Loads PDFium once. `path` overrides the default locations (tests); it
+/// only has an effect on the first call.
+pub fn init(path: Option<&Path>) -> Result<(), PdfError> {
+    let result = PDFIUM.get_or_init(|| match path {
+        Some(p) => bind(p),
+        None => {
+            let found = default_locations().into_iter().find(|p| p.is_file());
+            match found {
+                Some(p) => bind(&p),
+                None => Err(PdfError::Unavailable(format!("{PDFIUM_DLL} was not found next to ivred.exe"))),
+            }
+        }
+    });
+    result.as_ref().map(|_| ()).map_err(Clone::clone)
+}
+
+fn pdfium() -> Result<&'static Pdfium, PdfError> {
+    init(None)?;
+    PDFIUM.get().expect("initialised above").as_ref().map_err(Clone::clone)
+}
+
+fn open<'a>(pdfium: &'a Pdfium, bytes: &'a [u8]) -> Result<PdfDocument<'a>, PdfError> {
+    pdfium.load_pdf_from_byte_slice(bytes, None).map_err(|e| match e {
+        PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => PdfError::Encrypted,
+        PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::SecurityError) => PdfError::Encrypted,
+        other => PdfError::Invalid(other.to_string()),
+    })
+}
+
+fn page<'a>(doc: &PdfDocument<'a>, index: usize) -> Result<PdfPage<'a>, PdfError> {
+    let i = PdfPageIndex::try_from(index).map_err(|_| PdfError::Invalid("page index out of range".into()))?;
+    doc.pages().get(i).map_err(|e| PdfError::Invalid(e.to_string()))
+}
+
+/// Page size in points (1/72 inch) as displayed, i.e. after the page's rotation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageSize {
+    pub width: f32,
+    pub height: f32,
+}
+
+pub fn page_sizes(bytes: &[u8]) -> Result<Vec<PageSize>, PdfError> {
+    let pdfium = pdfium()?;
+    let doc = open(pdfium, bytes)?;
+    Ok(doc.pages().iter().map(|p| PageSize { width: p.width().value, height: p.height().value }).collect())
+}
+
+/// Renders a page as displayed (page rotation applied, form fields drawn) at
+/// `dpi` dots per inch, on white.
+pub fn render_page(bytes: &[u8], index: usize, dpi: f32) -> Result<Rgba, PdfError> {
+    let pdfium = pdfium()?;
+    let doc = open(pdfium, bytes)?;
+    let page = page(&doc, index)?;
+    let scale = (dpi / 72.0).min(MAX_RENDER_SIDE / page.width().value.max(page.height().value).max(1.0));
+    let width = ((page.width().value * scale).round() as i32).max(1);
+    let config = PdfRenderConfig::new().set_target_width(width).render_form_data(true);
+    let bitmap = page.render_with_config(&config).map_err(|e| PdfError::Invalid(e.to_string()))?;
+    let (w, h) = (bitmap.width() as u32, bitmap.height() as u32);
+    Ok(Rgba { width: w, height: h, pixels: Zeroizing::new(bitmap.as_rgba_bytes()) })
+}
+
+/// The text layer of one page.
+pub struct PageText {
+    pub text: Zeroizing<String>,
+    /// Byte offset in `text` and box of each character drawn on the page, in
+    /// points from the page's top-left corner (unrotated page space). Spaces
+    /// and line breaks PDFium generates have no box.
+    pub chars: Vec<(usize, PixelRect)>,
+    /// Glyphs without a Unicode mapping (their text is unknown; OCR is
+    /// needed for them).
+    pub unmapped: usize,
+}
+
+pub fn page_text(bytes: &[u8], index: usize) -> Result<PageText, PdfError> {
+    let pdfium = pdfium()?;
+    let doc = open(pdfium, bytes)?;
+    let page = page(&doc, index)?;
+    let height = page.page_size().height().value;
+    let text = page.text().map_err(|e| PdfError::Invalid(e.to_string()))?;
+    let mut out = PageText { text: Zeroizing::new(String::new()), chars: Vec::new(), unmapped: 0 };
+    for c in text.chars().iter() {
+        let ch = match c.unicode_char() {
+            Some(ch) => ch,
+            None => {
+                out.unmapped += 1;
+                char::REPLACEMENT_CHARACTER
+            }
+        };
+        let offset = out.text.len();
+        out.text.push(ch);
+        if c.is_generated().unwrap_or(false) || ch.is_whitespace() {
+            continue;
+        }
+        if let Ok(r) = c.loose_bounds() {
+            let (left, top) = (r.left().value, height - r.top().value);
+            out.chars.push((offset, PixelRect::new(left, top, r.width().value, r.height().value)));
+        }
+    }
+    Ok(out)
+}

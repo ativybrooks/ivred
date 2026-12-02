@@ -12,6 +12,7 @@ pub mod export;
 pub mod mask;
 pub mod metadata;
 pub mod ocr;
+pub mod pdf;
 pub mod platform;
 pub mod raster;
 pub mod redact;

@@ -15,6 +15,9 @@ harness = []
 # no accesskit, no clipboard crate (we talk to the Windows clipboard ourselves).
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
+# PDF reading. Binds at runtime to the pinned pdfium.dll (see src/pdf.rs and
+# tools/fetch_pdfium.ps1); no image or networking features.
+pdfium-render = { version = "=0.9.6", default-features = false, features = ["pdfium_8125", "thread_safe"] }
 kamadak-exif = "0.6"
 regex = "1"
 # Double SHA-256 for Bitcoin Base58Check address validation.
