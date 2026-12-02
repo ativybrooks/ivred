@@ -2,6 +2,8 @@
 #![cfg_attr(all(not(debug_assertions), not(feature = "harness")), windows_subsystem = "windows")]
 
 mod app;
+#[cfg(feature = "harness")]
+mod demo;
 
 use eframe::egui;
 
@@ -25,6 +27,9 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     }
+    // Scripted README demo: `ivred --demo <image> <frames_dir>` (harness only).
+    #[cfg(feature = "harness")]
+    let demo = demo::Demo::from_args();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ivred")
@@ -45,6 +50,11 @@ fn main() -> eframe::Result {
             let window = window_id(cc);
             ivred::platform::set_window_icon(window);
             let mut app = app::IvredApp::new(window);
+            #[cfg(feature = "harness")]
+            if let Some(demo) = demo {
+                app.demo = Some(demo);
+                return Ok(Box::new(app));
+            }
             // `ivred.exe <file>` (also used by Explorer's "Open with").
             if let Some(path) = std::env::args_os().nth(1) {
                 app.open_path(&cc.egui_ctx, std::path::Path::new(&path));

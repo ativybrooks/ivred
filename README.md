@@ -28,9 +28,9 @@ Nothing leaves your computer. No account, no internet, no tracking.
   <sub>Fake data, redacted by ivred itself with default settings. Names aren't detected yet (planned for v2); you can box them by hand.</sub>
 </p>
 
-<!-- DEMO GIF: put the demo recording here, e.g.
-<p align="center"><img src="docs/demo.gif" width="900" alt="ivred demo"></p>
--->
+<p align="center">
+  <img src="docs/demo.gif" width="900" alt="ivred demo: a fake support ticket is dropped on the window, text recognition finds nine items and covers them with black boxes, the GitHub token is unticked (its box becomes a yellow outline) and ticked again, then Export saves a redacted copy">
+</p>
 
 ## Why ivred
 
@@ -330,6 +330,10 @@ lists every missed secret by file.
 hand-written SVGs in `assets/icon/` (a 256 px master plus hand-tuned 16, 20,
 24 and 32 px versions). `tools/make_demo.py`
 and `tools/make_hero.py` rebuild the README images from fake data.
+`tools/make_demo_gif.py` records `docs/demo.gif`: it runs a harness build as
+`ivred --demo <image> <frames_dir>`, which plays a scripted sequence with
+injected input and saves each frame with egui's own screenshot command (build
+it first with `cargo build --release --features harness`).
 
 `tools/fetch_datasets.py` downloads the public FUNSD and SROIE datasets into
 `test-data/` for false-positive and speed checks on real scans. `test-data/`

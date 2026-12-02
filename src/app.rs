@@ -80,6 +80,9 @@ pub struct IvredApp {
     texture: Option<TextureHandle>,
     /// Image-space start point of a box being drawn.
     drag_from: Option<(f32, f32)>,
+    /// Scripted README demo (harness builds only).
+    #[cfg(feature = "harness")]
+    pub demo: Option<crate::demo::Demo>,
 }
 
 impl IvredApp {
@@ -113,6 +116,8 @@ impl IvredApp {
             preview: None,
             texture: None,
             drag_from: None,
+            #[cfg(feature = "harness")]
+            demo: None,
         }
     }
 
@@ -166,6 +171,10 @@ impl IvredApp {
     }
 
     fn poll_ocr(&mut self) {
+        #[cfg(feature = "harness")]
+        if self.demo.as_ref().is_some_and(|d| !d.ocr_allowed()) {
+            return; // the demo shows the spinner for a fixed time
+        }
         let Some(rx) = &self.ocr_rx else { return };
         let Ok((gen_, result)) = rx.try_recv() else { return };
         self.ocr_rx = None;
@@ -308,7 +317,7 @@ impl IvredApp {
         let selected = formats.iter().position(|f| *f == preferred).unwrap_or(0);
         let folder = self.source.as_deref().and_then(Path::parent);
         let name = export::available_name(folder, &export::suggested_name(&doc.name, preferred));
-        let Some((path, index)) = platform::pick_save_file(self.hwnd, &filters, selected, folder, &name) else {
+        let Some((path, index)) = self.pick_save_file(&filters, selected, folder, &name) else {
             return; // cancelled
         };
         let format = formats.get(index).copied().unwrap_or(preferred);
@@ -332,6 +341,20 @@ impl IvredApp {
             }
             Err(e) => self.error = Some(e),
         }
+    }
+
+    fn pick_save_file(
+        &self,
+        filters: &[FileFilter],
+        selected: usize,
+        folder: Option<&Path>,
+        name: &str,
+    ) -> Option<(PathBuf, usize)> {
+        #[cfg(feature = "harness")]
+        if let Some(demo) = &self.demo {
+            return Some((demo.export_dir().join(name), selected));
+        }
+        platform::pick_save_file(self.hwnd, filters, selected, folder, name)
     }
 
     fn copy(&mut self) {
@@ -435,6 +458,8 @@ impl IvredApp {
                 .add_enabled(ready.is_ok(), egui::Button::new("Export"))
                 .on_hover_text("Save a redacted copy (Ctrl+S). The original is never changed.")
                 .on_disabled_hover_text(why);
+            #[cfg(feature = "harness")]
+            crate::demo::mark(ui.ctx(), crate::demo::EXPORT, export.rect);
             if export.clicked() {
                 self.request(Output::Export);
             }
@@ -474,6 +499,7 @@ impl IvredApp {
             return;
         };
         let mut changed = false;
+        let mut first_item = true;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             if let Some(body) = doc.image() {
                 match &body.ocr {
@@ -521,6 +547,11 @@ impl IvredApp {
                                 text = text.color(LOW_TEXT);
                             }
                             let mut r = ui.checkbox(&mut item.checked, text);
+                            #[cfg(feature = "harness")]
+                            if first_item {
+                                crate::demo::mark(ui.ctx(), crate::demo::FIRST_ITEM, r.rect);
+                            }
+                            first_item = false;
                             if !item.m.kind.is_empty() {
                                 r = r.on_hover_text(item.m.kind);
                             }
@@ -903,6 +934,20 @@ impl eframe::App for IvredApp {
         self.settings_window(&ctx);
         self.unread_dialog(&ctx);
         self.drop_overlay(&ctx);
+
+        #[cfg(feature = "harness")]
+        if let Some(demo) = &mut self.demo {
+            let ocr_done =
+                self.doc.as_ref().and_then(Document::image).is_some_and(|b| matches!(b.ocr, OcrState::Done { .. }));
+            demo.after_frame(&ctx, ocr_done);
+        }
+    }
+
+    #[cfg(feature = "harness")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(demo) = &mut self.demo {
+            demo.input(ctx, raw_input);
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
