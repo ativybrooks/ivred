@@ -4,6 +4,7 @@
 
 use ivred::analyse;
 use ivred::detect::{Registry, Source};
+use ivred::flatten;
 use ivred::pdf::{self, PdfError};
 
 fn init() {
@@ -372,4 +373,122 @@ fn images_are_cropped_for_their_own_ocr() {
     // The crop holds the page's pixels: the image is dark at its top-left.
     let top_left = &c.image.pixels[(4 * c.image.width as usize + 4) * 4..][..3];
     assert!(top_left.iter().all(|&v| v < 40), "{top_left:?}");
+}
+
+/// Every page's scan at the analysis resolution.
+fn all_scans(bytes: &[u8]) -> Vec<pdf::PageScan> {
+    let mut scans = Vec::new();
+    pdf::scan_pages(bytes, analyse::ANALYSIS_DPI, |_, s| {
+        scans.push(s.unwrap());
+        true
+    })
+    .unwrap();
+    scans
+}
+
+/// Boxes for `value` on each page, as the app would burn them.
+fn boxes_for(scans: &[pdf::PageScan], value: &str) -> Vec<flatten::PageBoxes> {
+    scans
+        .iter()
+        .map(|s| {
+            let boxes = s
+                .text
+                .find(value)
+                .map_or_else(Vec::new, |start| ivred::document::layer_boxes(&s.chars, &(start..start + value.len())));
+            flatten::PageBoxes { boxes, size: (s.image.width, s.image.height) }
+        })
+        .collect()
+}
+
+fn pixel(img: &ivred::raster::Rgba, x: f32, y: f32) -> [u8; 3] {
+    let i = (y as usize * img.width as usize + x as usize) * 4;
+    [img.pixels[i], img.pixels[i + 1], img.pixels[i + 2]]
+}
+
+fn has_ink(img: &ivred::raster::Rgba, r: &ivred::raster::PixelRect) -> bool {
+    let (x0, y0, x1, y1) = r.padded_pixels(0.0, img.width, img.height);
+    (y0..y1).any(|y| (x0..x1).any(|x| pixel(img, x as f32, y as f32).iter().all(|&v| v < 128)))
+}
+
+/// The export is a new file of page images only: same pages and sizes (as
+/// displayed, rotation included), the box burned in black, the rest of the
+/// page still visible, and no text, fonts or structure from the original.
+#[test]
+fn flatten_writes_page_images_only() {
+    init();
+    let value = "lia.ferri@example.org";
+    let original = build_pdf(&[
+        Page { width: 595.0, height: 842.0, rotate: 0, lines: &[(72.0, 700.0, "Contact"), (150.0, 700.0, value)] },
+        Page { width: 595.0, height: 842.0, rotate: 90, lines: &[(72.0, 500.0, "Reach me at"), (200.0, 500.0, value)] },
+    ]);
+    let scans = all_scans(&original);
+    let pages = boxes_for(&scans, value);
+    assert!(pages.iter().all(|p| !p.boxes.is_empty()), "the value is on both pages");
+
+    for images in [flatten::PageImages::Jpeg, flatten::PageImages::Lossless] {
+        for dpi in [150, 300] {
+            let mut done = Vec::new();
+            let options = flatten::Options { dpi, images };
+            let out = flatten::flatten(&original, &pages, 2.0, options, |n| done.push(n)).unwrap();
+            assert_eq!(done, [1, 2]);
+
+            // Same page count and displayed sizes; nothing left to extract.
+            let (a, b) = (pdf::page_sizes(&original).unwrap(), pdf::page_sizes(&out).unwrap());
+            assert_eq!(a.len(), b.len());
+            for (a, b) in a.iter().zip(&b) {
+                assert!((a.width - b.width).abs() < 0.01 && (a.height - b.height).abs() < 0.01);
+            }
+            assert!(b[1].width > b[1].height, "the rotated page stays landscape");
+            for i in 0..2 {
+                let text = pdf::page_text(&out, i).unwrap();
+                assert!(text.text.trim().is_empty(), "{images:?} {dpi}: text left: {:?}", text.text);
+            }
+            let raw = String::from_utf8_lossy(&out);
+            for gone in ["example", "Helvetica", "Font", "/Info", "/Annots", "/AcroForm", "/Rotate"] {
+                assert!(!raw.contains(gone), "{images:?} {dpi}: {gone} in the output");
+            }
+
+            // Rendered back at the analysis resolution: black under every
+            // box, the label next to it still readable.
+            for (i, (scan, page)) in scans.iter().zip(&pages).enumerate() {
+                let img = pdf::render_page(&out, i, analyse::ANALYSIS_DPI).unwrap();
+                assert_eq!((img.width, img.height), page.size);
+                for b in &page.boxes {
+                    for (fx, fy) in [(0.1, 0.2), (0.5, 0.5), (0.9, 0.8)] {
+                        let p = pixel(&img, b.x + b.w * fx, b.y + b.h * fy);
+                        assert!(p.iter().all(|&v| v < 30), "{images:?} {dpi} page {i}: {p:?} under the box");
+                    }
+                }
+                let label: Vec<_> = scan.chars.iter().take(5).map(|(_, r)| *r).collect();
+                assert!(label.iter().any(|r| has_ink(&img, r)), "{images:?} {dpi} page {i}: label gone");
+            }
+        }
+    }
+}
+
+/// Form fields, their values and the AcroForm are not copied; the value
+/// stays visible only as pixels unless it is boxed.
+#[test]
+fn flatten_drops_form_fields() {
+    init();
+    let value = "lia.ferri@example.org";
+    let original = form_pdf("Contact:", value, 0);
+    let scans = all_scans(&original);
+    let pages = boxes_for(&scans, value);
+    let out = flatten::flatten(&original, &pages, 0.0, flatten::Options::default(), |_| ()).unwrap();
+    let raw = String::from_utf8_lossy(&out);
+    for gone in ["example", "contact", "/Widget", "/AcroForm", "/Annots", "NeedAppearances"] {
+        assert!(!raw.contains(gone), "{gone} in the output");
+    }
+    let img = pdf::render_page(&out, 0, analyse::ANALYSIS_DPI).unwrap();
+    let b = pages[0].boxes[0];
+    assert!(pixel(&img, b.x + b.w / 2.0, b.y + b.h / 2.0).iter().all(|&v| v < 30));
+}
+
+#[test]
+fn flatten_refuses_boxes_for_another_document() {
+    init();
+    let original = a4(&[(72.0, 700.0, "one page")]);
+    let err = flatten::flatten(&original, &[], 0.0, flatten::Options::default(), |_| ()).unwrap_err();
+    assert!(matches!(err, flatten::FlattenError::PageMismatch));
 }

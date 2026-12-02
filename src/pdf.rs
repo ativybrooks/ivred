@@ -316,6 +316,27 @@ fn scan_one(page: &PdfPage, dpi: f32) -> Result<PageScan, PdfError> {
 
 /// Opens the document once and scans its pages in order, calling `each`
 /// with the page index and result. Stops early when `each` returns false.
+/// Renders every page in order at `dpi` (as [`render_page`] does) and calls
+/// `each` with the image and the page's displayed size in points (rotation
+/// applied). Stops at the first error `each` returns.
+pub fn render_pages<E: From<PdfError>>(
+    bytes: &[u8],
+    dpi: f32,
+    mut each: impl FnMut(usize, Rgba, PageSize) -> Result<(), E>,
+) -> Result<(), E> {
+    let pdfium = pdfium()?;
+    let doc = open(pdfium, bytes)?;
+    for (i, page) in doc.pages().iter().enumerate() {
+        let bitmap =
+            page.render_with_config(&render_config(&page, dpi)).map_err(|e| PdfError::Invalid(e.to_string()))?;
+        let (w, h) = (bitmap.width() as u32, bitmap.height() as u32);
+        let image = Rgba { width: w, height: h, pixels: Zeroizing::new(bitmap.as_rgba_bytes()) };
+        drop(bitmap);
+        each(i, image, PageSize { width: page.width().value, height: page.height().value })?;
+    }
+    Ok(())
+}
+
 pub fn scan_pages(
     bytes: &[u8],
     dpi: f32,
