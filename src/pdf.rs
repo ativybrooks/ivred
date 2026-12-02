@@ -73,39 +73,50 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// What the user is told when PDF support is off; the rest of ivred keeps working.
+const STILL_WORKS: &str = "Images and text files still work.";
+
+fn missing() -> PdfError {
+    PdfError::Unavailable(format!("{PDFIUM_DLL} was not found next to ivred.exe. {STILL_WORKS}"))
+}
+
 /// Checks that `path` is the pinned PDFium build.
 pub fn check_dll(path: &Path) -> Result<(), PdfError> {
-    let bytes = std::fs::read(path).map_err(|e| PdfError::Unavailable(format!("{}: {e}", path.display())))?;
+    let bytes = std::fs::read(path).map_err(|_| missing())?;
     if sha256_hex(&bytes) != PDFIUM_SHA256 {
         return Err(PdfError::Unavailable(format!(
-            "{} is not the expected PDFium build ({PDFIUM_VERSION}); reinstall ivred",
-            path.display()
+            "{PDFIUM_DLL} is not the PDFium build this ivred was tested with ({PDFIUM_VERSION}), so it was not              loaded. Reinstall ivred from its release zip. {STILL_WORKS}"
         )));
     }
     Ok(())
 }
 
-/// Checks the DLL's SHA-256, then binds to it by full path.
-fn bind(path: &Path) -> Result<Pdfium, PdfError> {
-    check_dll(path)?;
-    let bindings = Pdfium::bind_to_library(path).map_err(|e| PdfError::Unavailable(e.to_string()))?;
+/// Finds the DLL, checks its SHA-256, then binds to it by full path.
+fn load(path: Option<&Path>) -> Result<Pdfium, PdfError> {
+    let path = match path {
+        Some(p) => p.to_path_buf(),
+        None => default_locations().into_iter().find(|p| p.is_file()).ok_or_else(missing)?,
+    };
+    if !path.is_file() {
+        return Err(missing());
+    }
+    check_dll(&path)?;
+    let bindings = Pdfium::bind_to_library(&path)
+        .map_err(|e| PdfError::Unavailable(format!("{PDFIUM_DLL} could not be loaded ({e}). {STILL_WORKS}")))?;
     Ok(Pdfium::new(bindings))
 }
 
-/// Loads PDFium once. `path` overrides the default locations (tests); it
-/// only has an effect on the first call.
+/// Loads PDFium once, lazily: the PDF functions call this on first use, so
+/// ivred starts (and handles images and text) even when PDFium is missing or
+/// refused. The outcome is kept for the session. `path` overrides the
+/// default locations (tests); it only has an effect on the first call.
 pub fn init(path: Option<&Path>) -> Result<(), PdfError> {
-    let result = PDFIUM.get_or_init(|| match path {
-        Some(p) => bind(p),
-        None => {
-            let found = default_locations().into_iter().find(|p| p.is_file());
-            match found {
-                Some(p) => bind(&p),
-                None => Err(PdfError::Unavailable(format!("{PDFIUM_DLL} was not found next to ivred.exe"))),
-            }
-        }
-    });
-    result.as_ref().map(|_| ()).map_err(Clone::clone)
+    PDFIUM.get_or_init(|| load(path)).as_ref().map(|_| ()).map_err(Clone::clone)
+}
+
+/// Whether PDFium has been loaded: `None` before the first PDF is opened.
+pub fn loaded() -> Option<Result<(), PdfError>> {
+    PDFIUM.get().map(|r| r.as_ref().map(|_| ()).map_err(Clone::clone))
 }
 
 fn pdfium() -> Result<&'static Pdfium, PdfError> {
