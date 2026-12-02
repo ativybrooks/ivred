@@ -213,6 +213,8 @@ pub struct PageScan {
     pub chars: Vec<(usize, PixelRect)>,
     /// Glyphs without a Unicode mapping; OCR of the image covers them.
     pub unmapped: usize,
+    /// Image objects drawn on the page (including inside Form XObjects).
+    pub images: usize,
 }
 
 pub fn page_count(bytes: &[u8]) -> Result<usize, PdfError> {
@@ -232,7 +234,8 @@ fn scan_one(page: &PdfPage, dpi: f32) -> Result<PageScan, PdfError> {
     let (w, h) = (bitmap.width() as u32, bitmap.height() as u32);
     let image = Rgba { width: w, height: h, pixels: Zeroizing::new(bitmap.as_rgba_bytes()) };
     drop(bitmap);
-    let mut scan = PageScan { image, text: Zeroizing::new(String::new()), chars: Vec::new(), unmapped: 0 };
+    let images = page.objects().iter().map(|o| count_images(&o, 0)).sum();
+    let mut scan = PageScan { image, text: Zeroizing::new(String::new()), chars: Vec::new(), unmapped: 0, images };
     let text = page.text().map_err(|e| PdfError::Invalid(e.to_string()))?;
     for c in text.chars().iter() {
         let ch = c.unicode_char().unwrap_or_else(|| {
@@ -396,4 +399,15 @@ fn reading_order(scan: &mut PageScan, quarter_turns: u8) {
     }
     scan.text = text;
     scan.chars = chars;
+}
+
+/// Image objects in `obj`, looking inside Form XObjects (a few levels deep).
+fn count_images(obj: &PdfPageObject, depth: u8) -> usize {
+    match obj.object_type() {
+        PdfPageObjectType::Image => 1,
+        PdfPageObjectType::XObjectForm if depth < 8 => {
+            obj.as_x_object_form_object().map_or(0, |f| f.iter().map(|o| count_images(&o, depth + 1)).sum())
+        }
+        _ => 0,
+    }
 }

@@ -520,7 +520,7 @@ mod tests {
 
     fn scan(text: &str, chars: Vec<(usize, PixelRect)>) -> PageScan {
         let image = Rgba { width: 600, height: 200, pixels: Zeroizing::new(vec![255; 600 * 200 * 4]) };
-        PageScan { image, text: Zeroizing::new(text.into()), chars, unmapped: 0 }
+        PageScan { image, text: Zeroizing::new(text.into()), chars, unmapped: 0, images: 0 }
     }
 
     #[test]

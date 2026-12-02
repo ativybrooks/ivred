@@ -2,6 +2,7 @@
 //! (run `tools/fetch_pdfium.ps1` once). The PDFs are written by hand here,
 //! with made-up data, so PDFium is tested on files it did not produce.
 
+use ivred::analyse;
 use ivred::detect::{Registry, Source};
 use ivred::pdf::{self, PdfError};
 
@@ -294,4 +295,58 @@ fn rotated_pages_keep_reading_order() {
             assert!(!scan.text[*o..].starts_with(char::is_whitespace));
         }
     }
+}
+
+/// One A4 page with Helvetica as /F1 and the given content stream.
+fn page_with(stream: &str) -> Vec<u8> {
+    serialize(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [4 0 R] /Count 1 >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] \
+         /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>"
+            .into(),
+        format!("<< /Length {} >>\nstream\n{stream}endstream", stream.len()),
+    ])
+}
+
+fn first_scan(bytes: &[u8]) -> pdf::PageScan {
+    let mut scans = Vec::new();
+    pdf::scan_pages(bytes, 200.0, |_, s| {
+        scans.push(s.unwrap());
+        true
+    })
+    .unwrap();
+    scans.remove(0)
+}
+
+/// OCR is skipped only when the text layer explains everything on the page.
+#[test]
+fn ocr_runs_only_where_the_text_layer_falls_short() {
+    init();
+    let text = "BT /F1 12 Tf 72 700 Td (Invoice 2024-117 for Lia Ferri) Tj ET\n";
+    let plain = first_scan(&page_with(text));
+    assert!(!analyse::needs_ocr(&plain), "a page of real text needs no OCR");
+
+    // Letter-like shapes with no text behind them (text drawn as outlines):
+    // three "words" of glyph-sized marks of varying width and height.
+    let mut shapes = String::from(text);
+    let mut x = 72.0;
+    for word in 0..3 {
+        for letter in 0..5 + word {
+            let (w, h) = ([5.0, 3.5, 6.0, 4.5][letter % 4], [9.0, 12.0, 7.0, 9.0][(letter + word) % 4]);
+            shapes += &format!("0.9 w {x} 600 {w} {h} re S\n");
+            x += w + 1.5;
+        }
+        x += 6.0;
+    }
+    let shapes = first_scan(&page_with(&shapes));
+    assert_eq!(shapes.images, 0);
+    assert!(analyse::needs_ocr(&shapes), "ink outside the text layer needs OCR");
+
+    // An inline image (2 x 2 gray) scaled onto the page.
+    let image = format!("{text}q 200 0 0 100 72 400 cm BI /W 2 /H 2 /CS /G /BPC 8 ID \x00\x7f\x7f\x00 EI Q\n");
+    let image = first_scan(&page_with(&image));
+    assert_eq!(image.images, 1);
+    assert!(analyse::needs_ocr(&image), "images always get OCR");
 }
