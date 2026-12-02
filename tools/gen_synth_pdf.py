@@ -3,7 +3,8 @@
 Every PDF gets `<file>.truth.json` beside it:
 
   kind        "pdf"
-  pdf_type    text | multipage | scanned | mixed | form | encrypted
+  pdf_type    text | multipage | scanned | mixed | form | encrypted |
+              scan200 | scan300 | phonescan
   pages       [{"width", "height", "rotate"}]  (points; MediaBox size before rotation)
   conditions  how it was made (fonts, embedded/subset fonts, Form XObjects,
               character spacing, rotation, scan degradations...)
@@ -17,7 +18,10 @@ Every PDF gets `<file>.truth.json` beside it:
   password    set for encrypted PDFs (ivred must refuse them clearly)
 
 Scanned and mixed PDFs reuse gen_synth.render_image, so their images vary
-and degrade exactly like the image corpus.
+and degrade exactly like the image corpus (shrunk to fit the page).
+scan200/scan300/phonescan are realistic scans instead: each page is one
+full-page image of a document at 200 or 300 dpi (slight skew, noise, blur,
+JPEG), or a phone photo of a page (perspective, uneven light, 150-200 dpi).
 
 Usage:  python tools/gen_synth_pdf.py [out_dir] [--count N] [--seed S]
 Default out_dir: test-data/synth-pdf  (git-ignored; never commit generated data)
@@ -322,6 +326,128 @@ def make_pdf(i, pdf_type, rng, secrets, fonts):
     return data, truth
 
 
+SCAN_TYPES = ["scan200", "scan300", "phonescan"]
+
+
+def scan_page_image(kind, rng, secrets, ttf, size_pt):
+    """A document page as a scanner or a phone camera would capture it.
+
+    Returns (RGB image, secrets with pixel bboxes, conditions). Body text is
+    9-12 pt at the page's real size, so pixel sizes follow the resolution.
+    """
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+    dpi = {"scan200": 200, "scan300": 300, "phonescan": rng.choice([150, 180, 200])}[kind]
+    px = lambda pt: int(round(pt * dpi / 72))  # noqa: E731
+    w, h = px(size_pt[0]), px(size_pt[1])
+    paper = rng.randint(238, 252) if kind != "phonescan" else rng.randint(200, 225)
+    img = Image.new("L", (w, h), paper)
+    d = ImageDraw.Draw(img)
+    font_path = rng.choice(ttf)
+    pt = rng.choice([9, 10, 11, 12])
+    font = ImageFont.truetype(font_path, px(pt))
+    title = ImageFont.truetype(font_path, px(pt + 5))
+    conds = [f"dpi:{dpi}", f"font:{Path(font_path).stem}", f"size:{pt}pt"]
+    x, y = px(56), px(64)
+    d.text((x, y), secrets.it.catch_phrase()[:50], font=title, fill=20)
+    y += px((pt + 5) * 2.2)
+    found = []
+    ink = rng.randint(10, 60)
+    while y < h - px(72):
+        if rng.random() < 0.3:
+            d.text((x, y), secrets.filler()[:80], font=font, fill=ink)
+        else:
+            cat, label, value = secrets.make()
+            kind_ = secrets.last_kind
+            prefix = f"{label}: "
+            if d.textlength(prefix + value, font=font) > w - 2 * x:
+                y += px(pt * 1.7)
+                continue
+            d.text((x, y), prefix + value, font=font, fill=ink)
+            vx = x + d.textlength(prefix, font=font)
+            l, t, r, b = d.textbbox((vx, y), value, font=font)
+            found.append({"category": cat, "kind": kind_, "value": value, "box": (l, t, r, b)})
+        y += px(pt * 1.7)
+
+    corners = lambda b: [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])]  # noqa: E731
+    if kind == "phonescan":
+        # Keystone: the far edge of the page is narrower, as when the phone is
+        # tilted. PIL maps output -> input, boxes need input -> output.
+        k = rng.uniform(0.03, 0.07) * w
+        src = [(0, 0), (w, 0), (w, h), (0, h)]
+        dst = [(k, rng.uniform(0, 0.02) * h), (w - k, rng.uniform(0, 0.02) * h), (w, h), (0, h)]
+
+        def coeffs(a, b):  # maps points b -> a
+            m = []
+            for (ax, ay), (bx, by) in zip(a, b):
+                m.append([bx, by, 1, 0, 0, 0, -ax * bx, -ax * by])
+                m.append([0, 0, 0, bx, by, 1, -ay * bx, -ay * by])
+            return np.linalg.solve(np.array(m, float), np.array(a, float).reshape(8))
+
+        img = img.transform((w, h), Image.PERSPECTIVE, coeffs(src, dst), Image.BICUBIC, fillcolor=40)
+        fwd = coeffs(dst, src)
+
+        def warp(p):
+            a, b, c, dd, e, f, g, hh = fwd
+            den = g * p[0] + hh * p[1] + 1
+            return ((a * p[0] + b * p[1] + c) / den, (dd * p[0] + e * p[1] + f) / den)
+
+        # Uneven light: a soft shadow from one side.
+        grad = np.linspace(rng.uniform(0.7, 0.85), 1.0, w)[None, :] * np.linspace(1.0, rng.uniform(0.85, 1.0), h)[:, None]
+        if rng.random() < 0.5:
+            grad = grad[:, ::-1]
+        img = Image.fromarray((np.asarray(img, float) * grad).clip(0, 255).astype("uint8"))
+        conds += ["perspective", "shadow"]
+    else:
+        angle = rng.uniform(-1.5, 1.5)
+        img = img.rotate(angle, resample=Image.BICUBIC, fillcolor=paper)
+        cx, cy = w / 2, h / 2
+        import math
+        a = math.radians(-angle)  # PIL rotates counter-clockwise for positive angles (y down: clockwise maths)
+
+        def warp(p):
+            dx, dy = p[0] - cx, p[1] - cy
+            return (cx + dx * math.cos(a) - dy * math.sin(a), cy + dx * math.sin(a) + dy * math.cos(a))
+
+        conds.append(f"skew:{angle:.1f}")
+    arr = np.asarray(img, float)
+    sigma = rng.uniform(3, 8) if kind != "phonescan" else rng.uniform(5, 10)
+    arr = arr + np.random.default_rng(rng.randint(0, 2**31)).normal(0, sigma, arr.shape)
+    img = Image.fromarray(arr.clip(0, 255).astype("uint8"))
+    blur = rng.uniform(0.3, 0.7) if kind != "phonescan" else rng.uniform(0.6, 1.1)
+    img = img.filter(ImageFilter.GaussianBlur(blur))
+    conds += [f"noise:{sigma:.0f}", f"blur:{blur:.1f}"]
+    out = []
+    for s in found:
+        pts = [warp(p) for p in corners(s["box"])]
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        out.append({**s, "box": (min(xs), min(ys), max(xs), max(ys))})
+    return img.convert("RGB"), out, conds, dpi
+
+
+def make_scan(kind, rng, secrets, ttf):
+    """A PDF whose pages are each one full-page scan image."""
+    b = Builder(rng, secrets, [], kind)
+    w, h = b.size
+    for _ in range(rng.randint(1, 2)):
+        img, found, conds, dpi = scan_page_image(kind, rng, secrets, ttf, (w, h))
+        buf = io.BytesIO()
+        quality = rng.randint(70, 90) if kind != "phonescan" else rng.randint(55, 75)
+        img.save(buf, "JPEG", quality=quality)
+        buf.seek(0)
+        b.c.drawImage(ImageReader(buf), 0, 0, w, h)
+        s = 72 / dpi
+        for f in found:
+            l, t, r, bt = f["box"]
+            b.secret(f["value"], f["category"], f["kind"],
+                     [round(l * s, 2), round(t * s, 2), round((r - l) * s, 2), round((bt - t) * s, 2)], "image")
+        for c in conds + [f"jpeg:{quality}"]:
+            b.cond(c)
+        b.end_page()
+    return b.bytes(), b.truth
+
+
 def make_encrypted(rng, secrets, fonts):
     b = Builder(rng, secrets, fonts, "encrypted")
     b.text_page()
@@ -342,6 +468,7 @@ def main():
     ap.add_argument("out", nargs="?", default="test-data/synth-pdf")
     ap.add_argument("--count", type=int, default=60)
     ap.add_argument("--encrypted", type=int, default=2)
+    ap.add_argument("--scans", type=int, default=18, help="realistic full-page scans (scan200/scan300/phonescan)")
     ap.add_argument("--seed", type=int, default=7)
     args = ap.parse_args()
 
@@ -365,6 +492,19 @@ def main():
         counts[pdf_type] = counts.get(pdf_type, 0) + 1
         n_secrets += len(truth["secrets"])
         n_traps += len(truth["traps"])
+    # Realistic scans, added later with their own random streams so the
+    # files above stay identical.
+    srng = random.Random(args.seed + 1000)
+    ssecrets = Secrets(srng, args.seed + 1000)
+    ttf = find_fonts()
+    for i in range(args.scans):
+        kind = SCAN_TYPES[i % len(SCAN_TYPES)]
+        data, truth = make_scan(kind, srng, ssecrets, ttf)
+        path = out / f"scan_{i:03d}_{kind}.pdf"
+        path.write_bytes(data)
+        Path(str(path) + ".truth.json").write_text(json.dumps({"file": path.name, **truth}, indent=1), "utf-8")
+        counts[kind] = counts.get(kind, 0) + 1
+        n_secrets += len(truth["secrets"])
     summary = ", ".join(f"{n} {t}" for t, n in sorted(counts.items()))
     print(f"wrote {sum(counts.values())} PDFs ({summary}) with {n_secrets} visible secrets and {n_traps} hidden "
           f"traps to {out}")
