@@ -38,6 +38,8 @@ pub fn copy_image(_owner: WindowId, _png: &[u8], _w: u32, _h: u32, _rgba: &[u8])
     Err("Clipboard is not supported on this platform yet.".into())
 }
 
+pub fn set_window_icon(_owner: WindowId) {}
+
 pub fn set_capture_protection(_owner: WindowId, _on: bool) -> super::CaptureProtection {
     super::CaptureProtection::Unavailable
 }

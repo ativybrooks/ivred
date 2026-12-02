@@ -42,7 +42,9 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
-            let mut app = app::IvredApp::new(window_id(cc));
+            let window = window_id(cc);
+            ivred::platform::set_window_icon(window);
+            let mut app = app::IvredApp::new(window);
             // `ivred.exe <file>` (also used by Explorer's "Open with").
             if let Some(path) = std::env::args_os().nth(1) {
                 app.open_path(&cc.egui_ctx, std::path::Path::new(&path));
@@ -66,7 +68,17 @@ fn window_id(_cc: &eframe::CreationContext<'_>) -> ivred::platform::WindowId {
     0
 }
 
-/// The window / taskbar icon (the exe icon itself is embedded by build.rs).
+/// On Windows the icons come from the exe's icon resource, set right after the
+/// window is created (`platform::set_window_icon`, hand-tuned small sizes).
+/// An empty icon tells eframe not to set its own: it would otherwise replace
+/// them on the first frames with a rescaled PNG (or egui's default logo).
+#[cfg(windows)]
+fn window_icon() -> std::sync::Arc<egui::IconData> {
+    std::sync::Arc::new(egui::IconData::default())
+}
+
+/// Window icon on other platforms.
+#[cfg(not(windows))]
 fn window_icon() -> std::sync::Arc<egui::IconData> {
     let img = image::load_from_memory_with_format(include_bytes!("../assets/icon.png"), image::ImageFormat::Png)
         .expect("valid embedded icon")

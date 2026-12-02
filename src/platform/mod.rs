@@ -84,6 +84,12 @@ pub enum CaptureProtection {
     Unavailable,
 }
 
+/// Sets the window's title-bar and taskbar icons from the exe's icon
+/// resource at the exact sizes for the current DPI.
+pub fn set_window_icon(owner: WindowId) {
+    imp::set_window_icon(owner)
+}
+
 /// Turns capture protection on or off for the app window.
 pub fn set_capture_protection(owner: WindowId, on: bool) -> CaptureProtection {
     imp::set_capture_protection(owner, on)

@@ -326,7 +326,9 @@ settings and writes the outputs plus `report.json` and `report.html`
 never matched text). `evaluate.py` compares them with the ground truth and
 lists every missed secret by file.
 
-`tools/make_icon.py` redraws the app icon (`assets/`). `tools/make_demo.py`
+`tools/make_icon.py` builds `assets/icon.ico` and `assets/icon.png` from the
+hand-written SVGs in `assets/icon/` (a 256 px master plus hand-tuned 16, 20,
+24 and 32 px versions). `tools/make_demo.py`
 and `tools/make_hero.py` rebuild the README images from fake data.
 
 `tools/fetch_datasets.py` downloads the public FUNSD and SROIE datasets into

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- ivred app icon. Master for 40 px and up; 16-32 px have their own files.
+       One heavy redaction bar over grey text lines; a red sliver of the hidden
+       content peeks out under its right end. -->
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F8F6F1"/>
+      <stop offset="1" stop-color="#ECE8DF"/>
+    </linearGradient>
+  </defs>
+  <!-- plate with a 4-unit warm edge (1 px at 64) -->
+  <rect x="16" y="16" width="224" height="224" rx="48" fill="#DAD5CB"/>
+  <rect x="20" y="20" width="216" height="216" rx="44" fill="url(#plate)"/>
+  <!-- text lines -->
+  <rect x="56" y="48" width="132" height="16" rx="3" fill="#A8A39A"/>
+  <rect x="56" y="164" width="144" height="16" rx="3" fill="#A8A39A"/>
+  <rect x="56" y="200" width="92" height="16" rx="3" fill="#A8A39A"/>
+  <!-- hidden content peeking out, then the bar over it -->
+  <rect x="176" y="128" width="40" height="20" fill="#E5484D"/>
+  <rect x="36" y="84" width="184" height="56" rx="4" fill="#111111"/>
+</svg>

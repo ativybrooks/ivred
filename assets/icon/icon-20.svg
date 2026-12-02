@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20">
+  <!-- 20 px, hand-tuned. No red sliver below 32 px. -->
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F8F6F1"/>
+      <stop offset="1" stop-color="#ECE8DF"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="18" height="18" rx="4" fill="#DAD5CB"/>
+  <rect x="2" y="2" width="16" height="16" rx="3" fill="url(#plate)"/>
+  <rect x="5" y="4" width="8" height="2" fill="#A8A39A"/>
+  <rect x="5" y="14" width="7" height="2" fill="#A8A39A"/>
+  <rect x="3" y="7" width="14" height="5" fill="#111111"/>
+</svg>
