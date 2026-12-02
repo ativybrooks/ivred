@@ -1,70 +1,76 @@
+<div align="center">
+
+<img src="assets/icon.png" width="112" height="112" alt="ivred icon">
+
 # ivred
 
-**Offline redaction for screenshots and text files.** ivred finds sensitive
-data (IBANs, card numbers, codici fiscali, API keys, passwords…) in images and
-text files and covers it with solid black boxes that are burned into the
-pixels. Nothing leaves your computer.
+**Find and black out sensitive data in screenshots and text files, offline.**
 
-![ivred redacting a fake support ticket](docs/screenshots/image.png)
+[![CI](https://img.shields.io/github/actions/workflow/status/ativybrooks/ivred/ci.yml?branch=master&label=CI)](https://github.com/ativybrooks/ivred/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/ativybrooks/ivred?label=release)](https://github.com/ativybrooks/ivred/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/ativybrooks/ivred)](LICENSE)
+[![Downloads](https://img.shields.io/github/downloads/ativybrooks/ivred/total)](https://github.com/ativybrooks/ivred/releases)
+[![Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)](#quick-start)
+[![100% offline](https://img.shields.io/badge/100%25-offline-2ea44f)](#privacy)
 
-*All data in these screenshots is fake.*
+### [Download for Windows](https://github.com/ativybrooks/ivred/releases/latest)
 
-- Open a file, drag it onto the window, or paste (Ctrl+V) text or an image.
-- Review what was found in the **Detected** panel: untick anything you want
-  to keep, draw extra boxes by dragging on the image, click a box to remove it.
-- **Export** (Ctrl+S) a redacted copy or **Copy** (Ctrl+C) it to the clipboard.
+Nothing leaves your computer. No account, no internet, no tracking.
 
-Windows 10/11 only for now. One small `.exe`, no installer, no account.
+</div>
 
-## Download
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/hero-dark.png">
+    <img src="docs/hero-light.png" width="900" alt="A fake support ticket before and after ivred: email, phone, IBAN, card number, codice fiscale, VAT number, password and GitHub token covered by black boxes">
+  </picture>
+  <br>
+  <sub>Fake data, redacted by ivred itself with default settings. Names aren't detected yet (planned for v2); you can box them by hand.</sub>
+</p>
 
-Get `ivred-vX.Y.Z-windows-x64.exe` from the
-[Releases](../../releases) page and run it; there is nothing to install.
+<!-- DEMO GIF: put the demo recording here, e.g.
+<p align="center"><img src="docs/demo.gif" width="900" alt="ivred demo"></p>
+-->
 
-**SmartScreen warning.** The exe is not code-signed (signing certificates
-cost money and this is a free project), so the first time you run it Windows
-may show *"Windows protected your PC"*. Click **More info → Run anyway**.
-Only do that after checking the file's SHA-256 checksum (next paragraph), so
-you know it is exactly the file built by this repository's release workflow.
+## Why ivred
 
-**Verify the download.** Each release has a `.sha256` file next to the exe.
-In PowerShell, in the folder where you saved both:
+| | ivred | Online redaction sites | Boxes in Paint |
+|---|:---:|:---:|:---:|
+| Works offline, file never uploaded | **Yes** | No | **Yes** |
+| Removes hidden metadata (EXIF, GPS…) | **Yes** | Varies | Not guaranteed |
+| Finds sensitive data automatically | **Yes** | Some | No |
+| Catches API keys and tokens | **Yes** | Rarely | Only if you spot them |
+| Free and open source | **Yes** | Rarely | Free, not open |
 
-```
-$exe = ".\ivred-vX.Y.Z-windows-x64.exe"
-(Get-FileHash $exe -Algorithm SHA256).Hash -eq (Get-Content "$exe.sha256").Split(" ")[0]
-```
+## Features
 
-This prints `True` when the file is intact. To compare by eye instead, run
-`certutil -hashfile <file> SHA256` in a Command Prompt and check it against
-the hash in the `.sha256` file. If they differ, delete the file.
+<table>
+<tr>
+<td width="33%" valign="top"><b>Images and text</b><br>Screenshots and scans (PNG, JPG, WebP, BMP) read with the built-in Windows OCR; TXT, MD, CSV, JSON and LOG files.</td>
+<td width="33%" valign="top"><b>Automatic detection</b><br>IBANs, cards, codice fiscale, P.IVA, emails, phones, API keys, passwords, combo lists, wallets, IPs, URLs. Checksums cut false alarms.</td>
+<td width="33%" valign="top"><b>You stay in control</b><br>Untick what you want to keep, drag to add boxes. Doubtful matches and text OCR could not read are shown for review.</td>
+</tr>
+<tr>
+<td valign="top"><b>Real redaction</b><br>Black boxes burned into the pixels, text replaced with █. Images re-encoded so no metadata survives.</td>
+<td valign="top"><b>Private by design</b><br>No network code, no files besides your exports, hidden from screen capture, clipboard kept out of history.</td>
+<td valign="top"><b>Tiny and portable</b><br>One ~7 MB exe. No installer, no account, no runtime to install.</td>
+</tr>
+</table>
 
-## What it detects
+## Quick start
 
-| Category | Notes |
-|---|---|
-| Email addresses | |
-| Phone numbers | Italian mobile/landline and international (+XX) formats, with spaces or dashes |
-| IBAN | All SEPA countries, length and mod-97 check; groups with spaces or dashes |
-| Credit card numbers | 13–19 digits, Luhn check |
-| Codice fiscale | Including omocodia and the check character |
-| Partita IVA | Check digit; high confidence with `IT` prefix or a nearby "P.IVA"/"VAT" label |
-| API keys & tokens | AWS, GitHub, Anthropic, OpenAI, Discord (incl. `mfa.`), Slack, Stripe secret keys, Google API keys, Telegram bot tokens, JWT, PEM private keys |
-| Passwords | Only the value after `password:`, `pwd=`, `"db_password": "…"` and similar |
-| Combo lists | `email:password`, `user:password`, `email:password:extra` lines (`:` or `;`); only the password field |
-| Crypto wallets | Bitcoin (legacy and bech32, checksummed), Ethereum, Monero |
-| IP addresses | IPv4 and IPv6 |
-| URLs | `http(s)://`, `www.`, `.onion` |
+1. **Download** `ivred-vX.Y.Z-windows-x64.exe` from the [latest release](https://github.com/ativybrooks/ivred/releases/latest) and run it. Nothing to install ([SmartScreen warning?](#download-and-verify)).
+2. **Open, drop or paste** (Ctrl+V) a screenshot or a text file.
+3. **Review** the Detected panel, then **Export** (Ctrl+S) a redacted copy or **Copy** (Ctrl+C) it.
 
-Matches that look right but **fail a checksum** (a typo, or an OCR misread)
-are still shown, as low confidence and unticked: a number with one wrong
-digit still exposes most of the real one. Each rule can be switched off in
-Settings. The panel never shows a full secret, only masked previews such as
-`IT60***456`.
+> [!IMPORTANT]
+> OCR can miss text. ivred flags what it could not read, but always look at the image before sharing it.
 
-![Text file with every match redacted](docs/screenshots/text.png)
+<p align="center">
+  <img src="docs/screenshots/image.png" width="900" alt="The ivred window with a redacted support ticket and the Detected panel">
+</p>
 
-## Privacy guarantees
+## Privacy
 
 - **Fully offline.** No networking code at all: networking, TLS, DNS,
   telemetry and auto-update crates are banned at build time with
@@ -85,47 +91,92 @@ Settings. The panel never shows a full secret, only masked previews such as
   it out of clipboard history (Win+V), cloud clipboard sync and clipboard
   monitoring apps.
 - **Memory is wiped where we control it.** Document text, OCR results and
-  pixel buffers are zeroed when a document is closed.
+  pixel buffers are zeroed when a document is closed. Some copies are outside
+  ivred's control; see Limitations below.
 
-## Limitations (please read)
+## Download and verify
 
-- **OCR can miss text.** Windows OCR sometimes skips a whole line (for example
-  runs of `1111` in a card number) or misreads characters. ivred runs up to
-  four OCR passes (as-is, upscaled when the text is small, a high-contrast
-  copy and a sharpened copy) and flags areas that look like text but that no
-  pass could read. These **unread areas** are outlined in purple, listed in the
-  panel, and Export/Copy ask before leaving them visible. **Always look at
-  the image before sharing it.**
+**SmartScreen warning.** The exe is not code-signed (signing certificates
+cost money and this is a free project), so the first time you run it Windows
+may show *"Windows protected your PC"*. Click **More info → Run anyway**,
+but only after checking the SHA-256 checksum, so you know it is exactly the
+file built by this repository's release workflow.
 
-  ![A line OCR skipped, flagged as unread](docs/screenshots/unread.png)
+Each release has a `.sha256` file next to the exe. In PowerShell, in the
+folder where you saved both:
 
-- **Unread-area flagging still fires on real scans.** Dotted lines,
-  underlines, table borders and specks are ignored, but on the 199 FUNSD
-  scanned forms ivred still flags **4.1 areas per form** on average (it was
-  17.6 before this filtering), and 173 of 199 forms have at least one. Most
-  of what remains is text OCR really did not read: handwriting,
-  struck-through words, letter-spaced headings. The filtering also costs some
-  real flags on blurred images (see below).
-- **Blurred, downscaled and very small text is weak.** See the recall numbers
-  below.
-- **Not detected in v1:** names, postal addresses, dates of birth, and
-  high-entropy strings without a known prefix.
-- **Copies in memory we cannot wipe.** The GUI library (egui) keeps its own
-  copy of displayed text and the preview texture; image decoders, the
-  Windows OCR engine and the clipboard make internal copies. These are freed
-  but not zeroed. Closing ivred releases all of them.
-- **Windows remembers dialog folders.** The Open/Save dialogs may remember
-  the last folder used (a Windows feature outside ivred's control).
-- **Windows only** for now (OCR, dialogs, clipboard and capture protection use
-  Windows APIs behind a small platform layer).
+```powershell
+$exe = ".\ivred-vX.Y.Z-windows-x64.exe"
+(Get-FileHash $exe -Algorithm SHA256).Hash -eq (Get-Content "$exe.sha256").Split(" ")[0]
+```
 
-## How well does it work?
+This prints `True` when the file is intact. To compare by eye instead, run
+`certutil -hashfile <file> SHA256` in a Command Prompt and check it against
+the hash in the `.sha256` file. If they differ, delete the file.
 
-Measured with the test harness (below) on 215 synthetic files generated with
-fake Italian/EU data: 50 text files, 15 combo lists and 150 images with
-varied fonts, sizes, layouts (documents, app screenshots, forms, receipts),
-light and dark themes, and degradations (blur, rotation, noise, JPEG
-compression, downscaling). 1763 secrets in total.
+## Details
+
+<details>
+<summary><b>What it detects</b> (12 categories)</summary>
+
+<br>
+
+| Category | Notes |
+|---|---|
+| Email addresses | |
+| Phone numbers | Italian mobile/landline and international (+XX) formats, with spaces or dashes |
+| IBAN | All SEPA countries, length and mod-97 check; groups with spaces or dashes |
+| Credit card numbers | 13–19 digits, Luhn check |
+| Codice fiscale | Including omocodia and the check character |
+| Partita IVA | Check digit; high confidence with `IT` prefix or a nearby "P.IVA"/"VAT" label |
+| API keys & tokens | AWS, GitHub, Anthropic, OpenAI, Discord (incl. `mfa.`), Slack, Stripe secret keys, Google API keys, Telegram bot tokens, JWT, PEM private keys |
+| Passwords | Only the value after `password:`, `pwd=`, `"db_password": "…"` and similar |
+| Combo lists | `email:password`, `user:password`, `email:password:extra` lines (`:` or `;`); only the password field |
+| Crypto wallets | Bitcoin (legacy and bech32, checksummed), Ethereum, Monero |
+| IP addresses | IPv4 and IPv6 |
+| URLs | `http(s)://`, `www.`, `.onion` |
+
+Each rule can be switched off in Settings. The panel never shows a full
+secret, only masked previews such as `IT60***456`.
+
+<img src="docs/screenshots/text.png" width="900" alt="A text file with every match redacted">
+
+</details>
+
+<details>
+<summary><b>How detection works</b></summary>
+
+<br>
+
+- **Rules with checks.** Each category is a small rule: a pattern plus, where
+  one exists, a validity check (IBAN mod-97, Luhn for cards, the codice
+  fiscale check character, P.IVA check digit, Bitcoin checksums, a known
+  prefix for API keys). A passing match is ticked for redaction.
+- **Near misses are shown, not dropped.** Matches that look right but fail
+  a checksum (a typo, or an OCR misread) are listed as low confidence and
+  unticked: a number with one wrong digit still exposes most of the real one.
+- **OCR in up to four passes.** Images are read with Windows OCR as-is,
+  upscaled when the text is small, as a high-contrast copy and as a sharpened
+  copy. Results are merged, and rotated text is mapped back to the right
+  place. OCR-specific fixes rejoin tokens split by spaces and correct common
+  lookalikes (`0`/`O`, `1`/`I`) before the checks run.
+- **Unread areas.** Regions that look like text but that no pass could read
+  are outlined in purple and listed in the panel; Export and Copy ask before
+  leaving them visible. Dotted lines, underlines, table borders and specks
+  are ignored.
+
+</details>
+
+<details>
+<summary><b>How well it works</b> (recall on 1763 fake secrets)</summary>
+
+<br>
+
+Measured with the test harness on 215 synthetic files generated with fake
+Italian/EU data: 50 text files, 15 combo lists and 150 images with varied
+fonts, sizes, layouts (documents, app screenshots, forms, receipts), light
+and dark themes, and degradations (blur, rotation, noise, JPEG compression,
+downscaling).
 
 - **Redacted by default**: covered by what ivred burns in without any user
   action.
@@ -180,7 +231,50 @@ comparable to those before/after figures.
 Synthetic data is cleaner than the real world in some ways and harsher in
 others; treat these numbers as a regression baseline, not a guarantee.
 
-## Build
+</details>
+
+<details>
+<summary><b>Limitations</b> (please read)</summary>
+
+<br>
+
+- **OCR can miss text.** Windows OCR sometimes skips a whole line (for example
+  runs of `1111` in a card number) or misreads characters. ivred flags areas
+  that look like text but that no OCR pass could read; these **unread
+  areas** are outlined in purple, listed in the panel, and Export/Copy ask
+  before leaving them visible. **Always look at the image before sharing
+  it.**
+
+  <img src="docs/screenshots/unread.png" width="900" alt="A line OCR skipped, flagged as unread">
+
+- **Unread-area flagging still fires on real scans.** Dotted lines,
+  underlines, table borders and specks are ignored, but on the 199 FUNSD
+  scanned forms ivred still flags **4.1 areas per form** on average (it was
+  17.6 before this filtering), and 173 of 199 forms have at least one. Most
+  of what remains is text OCR really did not read: handwriting,
+  struck-through words, letter-spaced headings. The filtering also costs some
+  real flags on blurred images (see *How well it works*).
+- **Blurred, downscaled and very small text is weak.** See the recall numbers
+  above.
+- **Not detected in v1:** names, postal addresses, dates of birth, and
+  high-entropy strings without a known prefix.
+- **Copies in memory we cannot wipe.** The GUI library (egui) keeps its own
+  copy of displayed text and the preview texture; image decoders, the
+  Windows OCR engine and the clipboard make internal copies. These are freed
+  but not zeroed. Closing ivred releases all of them.
+- **Windows remembers dialog folders.** The Open/Save dialogs may remember
+  the last folder used (a Windows feature outside ivred's control).
+- **Unsigned exe.** Windows SmartScreen warns on first run; see
+  [Download and verify](#download-and-verify).
+- **Windows only** for now (OCR, dialogs, clipboard and capture protection use
+  Windows APIs behind a small platform layer).
+
+</details>
+
+<details>
+<summary><b>Building from source</b></summary>
+
+<br>
 
 Requirements: Windows 10/11, [Rust](https://rustup.rs) (stable, MSVC).
 
@@ -209,7 +303,12 @@ cargo test
 cargo deny check
 ```
 
-## Test harness (development only)
+</details>
+
+<details>
+<summary><b>Test harness</b> (development only)</summary>
+
+<br>
 
 Not part of the app: batch mode only exists with the `harness` feature.
 
@@ -227,7 +326,8 @@ settings and writes the outputs plus `report.json` and `report.html`
 never matched text). `evaluate.py` compares them with the ground truth and
 lists every missed secret by file.
 
-`tools/make_icon.py` redraws the app icon (`assets/`).
+`tools/make_icon.py` redraws the app icon (`assets/`). `tools/make_demo.py`
+and `tools/make_hero.py` rebuild the README images from fake data.
 
 `tools/fetch_datasets.py` downloads the public FUNSD and SROIE datasets into
 `test-data/` for false-positive and speed checks on real scans. `test-data/`
@@ -236,16 +336,22 @@ is git-ignored: downloaded or generated data is never committed.
 For screenshots, debug builds honour `IVRED_DEV_ALLOW_CAPTURE=1` to start
 with capture protection off. Release builds do not contain this check.
 
+</details>
+
 ## Roadmap
 
-- PDF support
-- Verification re-scan of the exported file before saving
-- Optional local AI detection (names, addresses): localhost model only, off
-  by default
-- Watched folder with automatic redaction, originals kept in an encrypted
-  holding folder for 7 days
-- Linux and macOS
+- [x] **v1:** images and text files, 12 detectors, OCR with unread-area
+  warnings, burned-in export, capture and clipboard protection
+- [ ] **v2:** PDF and DOCX support; a "My info" list (your own name,
+  address, numbers) that is always redacted; re-scan of the exported file
+  before saving
+- [ ] **v3:** snip-and-redact hotkey; watched folder with automatic
+  redaction (originals kept in an encrypted holding folder for 7 days);
+  command-line mode
+- [ ] **v4:** optional local AI detection of names and addresses (local
+  model only, off by default); faces; QR codes
+- [ ] **v5:** audio and video; Linux and macOS
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) © 2026 Ivy Brooks
