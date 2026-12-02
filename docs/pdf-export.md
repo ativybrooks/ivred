@@ -1,6 +1,6 @@
 # How ivred removes redacted content from PDFs
 
-Status: **proposed** (v2, waiting for approval before M3)
+Status: **accepted** (2026-12-02, v2)
 
 ## The problem
 
@@ -82,9 +82,39 @@ rewritten from scratch (no incremental update) and stripped like (a).
    JavaScript and actions, annotations, form fields, all bookmarks (v2
    drops every bookmark) and earlier revisions, and write a single,
    non-incremental file.
-4. **Every export is checked before it's saved** (M5): text extracted
+4. **Hide length** is an optional setting (off by default) that widens
+   boxes so their width doesn't reveal the length of the hidden text; see
+   below.
+5. **Every export is checked before it's saved** (M5): text extracted
    from the output, its decoded streams, and OCR of the rendered output
    must not contain any ticked match, otherwise the export is blocked.
+
+## Box width reveals length (both modes, and images)
+
+A black box as wide as the hidden text tells an attacker how long it was.
+With the font and size known from the rest of the page, the width narrows
+the candidates: a short name versus a long one, how many digits a number
+had, sometimes the exact value when the list of possibilities is small
+(names from a staff list, amounts). It's the same class of attack as the
+glyph-position leak above, and it applies to flattened PDFs and images as
+much as to "keep text".
+
+**Hide length** (optional setting, **off by default**) makes boxes stop
+revealing it:
+
+- Each box is widened to the next fixed step: a multiple of a few
+  character widths of the surrounding text (for images and scanned pages
+  the step comes from the text height, since there is no font).
+- When the redacted text ends a line or a form field, the box is extended
+  to the end of the line or field instead.
+- Boxes only grow, never shrink, and are clipped to the page or image.
+  Growing may cover a little neighbouring text; that's the trade-off, and
+  the preview shows exactly what will be covered.
+
+It stays off by default because wider boxes hide more of the document
+than needed; the README's limitations explain the risk and when to turn
+it on. Built in M4 together with flatten export, for images too, with a
+test that every box width is a step multiple or reaches the line end.
 
 ## How (a) will be built (M4)
 
