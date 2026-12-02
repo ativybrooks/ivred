@@ -8,20 +8,30 @@ lazy_regex!(PEM_BEGIN, r"-----BEGIN[A-Z0-9 ]*PRIVATE KEY-----");
 lazy_regex!(PEM_END, r"-----END[A-Z0-9 ]*PRIVATE KEY-----");
 lazy_regex!(AWS_ID, r"\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b");
 lazy_regex!(AWS_SECRET, r#"(?i)aws_?secret_?(?:access_?)?key["']?\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})\b"#);
-lazy_regex!(GITHUB, r"\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})\b");
+lazy_regex!(GITHUB, r"\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})");
 lazy_regex!(ANTHROPIC, r"\bsk-ant-[A-Za-z0-9_\-]{20,}");
 lazy_regex!(OPENAI, r"\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_\-]{20,}");
 lazy_regex!(JWT, r"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*");
-lazy_regex!(DISCORD, r"\b[MNO][A-Za-z0-9_\-]{23,27}\.[A-Za-z0-9_\-]{6}\.[A-Za-z0-9_\-]{27,38}\b");
-lazy_regex!(DISCORD_MFA, r"\bmfa\.[A-Za-z0-9_\-]{80,90}\b");
+lazy_regex!(DISCORD, r"\b[MNO][A-Za-z0-9_\-]{23,27}\.[A-Za-z0-9_\-]{6}\.[A-Za-z0-9_\-]{27,38}");
+lazy_regex!(DISCORD_MFA, r"\bmfa\.[A-Za-z0-9_\-]{80,90}");
 lazy_regex!(SLACK, r"\b(?:xox[abeposr]-[0-9A-Za-z\-]{10,}|xapp-\d-[A-Z0-9]+-\d+-[a-f0-9]{20,})");
 // Secret and restricted keys, webhook secrets. Publishable keys (pk_) are
 // public by design and not reported.
 lazy_regex!(STRIPE, r"\b(?:(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{10,99}|whsec_[0-9A-Za-z]{32,})\b");
-lazy_regex!(GOOGLE, r"\bAIza[0-9A-Za-z_\-]{35}\b");
+lazy_regex!(GOOGLE, r"\bAIza[0-9A-Za-z_\-]{35}");
 // OCR often reads the capital I of "AIza" as l or 1.
-lazy_regex!(GOOGLE_OCR, r"\bA[l1]za[0-9A-Za-z_\-]{35}\b");
-lazy_regex!(TELEGRAM, r"\b\d{8,10}:AA[0-9A-Za-z_\-]{33}\b");
+lazy_regex!(GOOGLE_OCR, r"\bA[l1]za[0-9A-Za-z_\-]{35}");
+lazy_regex!(TELEGRAM, r"\b\d{8,10}:AA[0-9A-Za-z_\-]{33}");
+
+/// Characters a token can contain besides letters and digits.
+const TOKEN: &str = "_-";
+
+/// The match is not followed by more token characters. (A trailing `\b`
+/// can't do this: it fails when a token ends in `-` or `_`, and those
+/// tokens were missed.)
+fn ends(text: &str, m: &regex::Match, extra: &str) -> bool {
+    text[m.end()..].chars().next().is_none_or(|c| !c.is_ascii_alphanumeric() && !extra.contains(c))
+}
 lazy_regex!(
     SPLIT_START,
     r"\b(?:gh[pousr]_|github_pat_|sk-|AKIA|ASIA|xox[abeposr]-|(?:sk|rk)_(?:live|test)_|A[Il1]za)[A-Za-z0-9_\-]*"
@@ -77,7 +87,7 @@ impl Rule for ApiKeys {
         for c in AWS_SECRET.captures_iter(text) {
             out.push(high(c.get(1).expect("group 1").range(), "AWS secret key"));
         }
-        out.extend(GITHUB.find_iter(text).map(|m| high(m.range(), "GitHub token")));
+        out.extend(GITHUB.find_iter(text).filter(|m| ends(text, m, "_")).map(|m| high(m.range(), "GitHub token")));
         out.extend(ANTHROPIC.find_iter(text).map(|m| high(m.range(), "Anthropic key")));
         out.extend(
             OPENAI
@@ -87,16 +97,25 @@ impl Rule for ApiKeys {
         );
         out.extend(JWT.find_iter(text).map(|m| high(m.range(), "JWT")));
         out.extend(
-            DISCORD.find_iter(text).filter(|m| discord_valid(m.as_str())).map(|m| high(m.range(), "Discord token")),
+            DISCORD
+                .find_iter(text)
+                .filter(|m| ends(text, m, TOKEN) && discord_valid(m.as_str()))
+                .map(|m| high(m.range(), "Discord token")),
         );
-        out.extend(DISCORD_MFA.find_iter(text).map(|m| high(m.range(), "Discord token")));
+        out.extend(
+            DISCORD_MFA.find_iter(text).filter(|m| ends(text, m, TOKEN)).map(|m| high(m.range(), "Discord token")),
+        );
         out.extend(SLACK.find_iter(text).map(|m| high(m.range(), "Slack token")));
         out.extend(STRIPE.find_iter(text).map(|m| high(m.range(), "Stripe key")));
-        out.extend(GOOGLE.find_iter(text).map(|m| high(m.range(), "Google API key")));
+        out.extend(GOOGLE.find_iter(text).filter(|m| ends(text, m, TOKEN)).map(|m| high(m.range(), "Google API key")));
         if source == Source::Ocr {
-            out.extend(GOOGLE_OCR.find_iter(text).map(|m| high(m.range(), "Google API key")));
+            out.extend(
+                GOOGLE_OCR.find_iter(text).filter(|m| ends(text, m, TOKEN)).map(|m| high(m.range(), "Google API key")),
+            );
         }
-        out.extend(TELEGRAM.find_iter(text).map(|m| high(m.range(), "Telegram bot token")));
+        out.extend(
+            TELEGRAM.find_iter(text).filter(|m| ends(text, m, TOKEN)).map(|m| high(m.range(), "Telegram bot token")),
+        );
         if source == Source::Ocr {
             out.extend(split_tokens(text));
         }
@@ -204,6 +223,32 @@ mod tests {
         assert!(kinds(&fake).is_empty(), "{:?}", kinds(&fake));
         // Publishable Stripe keys are public and not reported.
         assert!(kinds(&format!("pk_{}_{}", "live", "51Fake0Key1Not2Real3Value4")).is_empty());
+    }
+
+    /// Tokens may end in `-` or `_` (a trailing `\b` used to miss them), and
+    /// a token-shaped run that continues past the allowed length is still
+    /// not a token.
+    #[test]
+    fn tokens_ending_in_dash_or_underscore() {
+        let discord = format!("{}.{}.{}", "MTIzNDU2Nzg5MDEyMzQ1Njc4", "Gh1jKl", "x".repeat(26) + "-");
+        let mfa = format!("mfa.{}", "Zz09aBcD".repeat(10) + "_");
+        let google = format!("AI{}{}", "za", "SyFAKE0key0123456789abcdefghijklmn-");
+        let telegram = format!("{}:{}{}", "123456789", "AA", "FakeTelegramBotToken0123456789ab_");
+        let github = format!("github_pat_{}", "11FAKE0fake_".repeat(3));
+        for (kind, v) in [
+            ("Discord token", &discord),
+            ("Discord token", &mfa),
+            ("Google API key", &google),
+            ("Telegram bot token", &telegram),
+            ("GitHub token", &github),
+        ] {
+            for t in [v.clone(), format!("key: {v}\r\n"), format!("({v}).")] {
+                assert_eq!(kinds(&t), [(kind, v.clone())], "{t:?}");
+            }
+            // One more token character: too long for the format.
+            let longer = format!("{v}{}", if kind == "GitHub token" { "a".repeat(250) } else { "Q".repeat(60) });
+            assert!(!kinds(&longer).iter().any(|(k, _)| *k == kind), "{longer} {:?}", kinds(&longer));
+        }
     }
 
     #[test]
