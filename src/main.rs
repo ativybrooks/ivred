@@ -13,11 +13,20 @@ fn main() -> eframe::Result {
     {
         let args: Vec<_> = std::env::args_os().collect();
         if args.get(1).is_some_and(|a| a == "--batch") {
+            let usage = "usage: ivred --batch <in_dir> <out_dir> [--dpi 150|200|300] [--lossless] [--hide-length]";
             let (Some(input), Some(output)) = (args.get(2), args.get(3)) else {
-                eprintln!("usage: ivred --batch <in_dir> <out_dir>");
+                eprintln!("{usage}");
                 std::process::exit(2);
             };
-            match ivred::batch::run(std::path::Path::new(input), std::path::Path::new(output)) {
+            let rest: Vec<String> = args[4..].iter().map(|a| a.to_string_lossy().into_owned()).collect();
+            let settings = ivred::batch::Settings::from_args(&rest).unwrap_or_else(|e| {
+                eprintln!(
+                    "{e}
+{usage}"
+                );
+                std::process::exit(2);
+            });
+            match ivred::batch::run(std::path::Path::new(input), std::path::Path::new(output), settings) {
                 Ok(summary) => println!("{summary}"),
                 Err(e) => {
                     eprintln!("{e}");

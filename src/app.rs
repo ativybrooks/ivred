@@ -11,6 +11,7 @@ use ivred::analyse::{self, PageResult};
 use ivred::detect::{Confidence, Registry};
 use ivred::document::{Document, Item, OcrState, PageState, UNREAD_RULE, burned_box};
 use ivred::export::{self, Format};
+use ivred::flatten;
 use ivred::metadata;
 use ivred::ocr::{OcrError, OcrPage};
 use ivred::pdf;
@@ -48,6 +49,21 @@ type OcrMessage = (u64, Result<OcrPage, OcrError>);
 /// (document generation, page index, analysed page)
 type PageMessage = (u64, usize, PageResult);
 
+enum ExportMessage {
+    /// Pages done so far.
+    Progress(usize),
+    Done(Result<zeroize::Zeroizing<Vec<u8>>, String>),
+}
+
+struct ExportJob {
+    /// The document it was started for; a result for a closed one is dropped.
+    gen_: u64,
+    rx: mpsc::Receiver<ExportMessage>,
+    path: PathBuf,
+    done: usize,
+    total: usize,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Output {
     Export,
@@ -65,6 +81,10 @@ pub struct IvredApp {
     padding: f32,
     /// Widen boxes so their width doesn't reveal the hidden text's length.
     hide_length: bool,
+    /// Resolution and page-image encoding of flattened PDF exports.
+    pdf_export: flatten::Options,
+    /// A PDF export running on a worker thread.
+    export_job: Option<ExportJob>,
     doc: Option<Document>,
     /// Incremented per opened document, so a late OCR result for a
     /// previous document is ignored.
@@ -114,6 +134,8 @@ impl IvredApp {
             enabled,
             padding: 3.0,
             hide_length: false,
+            pdf_export: flatten::Options::default(),
+            export_job: None,
             doc: None,
             doc_gen: 0,
             ocr_rx: None,
@@ -147,6 +169,7 @@ impl IvredApp {
         self.info = None;
         self.ocr_rx = None;
         self.page_rx = None; // the worker stops at its next page
+        self.export_job = None; // its result is dropped (and wiped) unsaved
         self.scroll_to = None;
         self.drag_from = None;
         self.doc_gen += 1;
@@ -321,10 +344,22 @@ impl IvredApp {
     fn output_ready(&self) -> Result<(), &'static str> {
         match &self.doc {
             None => Err("Open a file or paste something first"),
-            Some(d) if d.pdf().is_some() => Err("Exporting PDFs isn't available in this build yet"),
             Some(d) if d.analysing() => Err("Waiting for text recognition to finish"),
+            Some(_) if self.export_job.is_some() => Err("Exporting…"),
+            Some(d) if d.pdf().is_some_and(|b| b.pages.iter().any(|p| matches!(p.state, PageState::Failed(_)))) => {
+                Err("A page couldn't be read, so this PDF can't be exported safely")
+            }
             Some(_) => Ok(()),
         }
+    }
+
+    /// Copy is for images and text; a PDF is exported as a file.
+    fn copy_ready(&self) -> Result<(), &'static str> {
+        self.output_ready()?;
+        if self.doc.as_ref().is_some_and(|d| d.pdf().is_some()) {
+            return Err("PDFs can't be copied: use Export");
+        }
+        Ok(())
     }
 
     /// The image with every checked box burned in.
@@ -343,20 +378,21 @@ impl IvredApp {
     }
 
     /// Export or Copy, asking first when unread areas would stay visible.
-    fn request(&mut self, what: Output) {
-        if self.output_ready().is_err() {
+    fn request(&mut self, ctx: &egui::Context, what: Output) {
+        let ready = if what == Output::Copy { self.copy_ready() } else { self.output_ready() };
+        if ready.is_err() {
             return;
         }
         if self.unchecked_unread() > 0 {
             self.confirm_unread = Some(what);
             return;
         }
-        self.run(what);
+        self.run(ctx, what);
     }
 
-    fn run(&mut self, what: Output) {
+    fn run(&mut self, ctx: &egui::Context, what: Output) {
         match what {
-            Output::Export => self.export(),
+            Output::Export => self.export(ctx),
             Output::Copy => self.copy(),
         }
     }
@@ -394,16 +430,22 @@ impl IvredApp {
             if redact && let Some(doc) = &mut self.doc {
                 doc.items.iter_mut().filter(|i| i.m.rule_id == UNREAD_RULE).for_each(|i| i.checked = true);
             }
-            self.run(what);
+            self.run(ctx, what);
         }
     }
 
-    fn export(&mut self) {
+    fn export(&mut self, ctx: &egui::Context) {
         if self.output_ready().is_err() {
             return;
         }
         let Some(doc) = &self.doc else { return };
-        let formats: Vec<Format> = if doc.image().is_some() { Format::IMAGE.to_vec() } else { vec![Format::Txt] };
+        let formats: Vec<Format> = if doc.image().is_some() {
+            Format::IMAGE.to_vec()
+        } else if doc.pdf().is_some() {
+            vec![Format::Pdf]
+        } else {
+            vec![Format::Txt]
+        };
         let filters: Vec<FileFilter> = formats
             .iter()
             .map(|f| FileFilter {
@@ -413,6 +455,7 @@ impl IvredApp {
                     Format::Jpg => &["jpg", "jpeg"],
                     Format::Webp => &["webp"],
                     Format::Txt => &["txt"],
+                    Format::Pdf => &["pdf"],
                 },
             })
             .collect();
@@ -425,6 +468,15 @@ impl IvredApp {
         };
         let format = formats.get(index).copied().unwrap_or(preferred);
 
+        if let Some(body) = doc.pdf() {
+            let pages: Vec<flatten::PageBoxes> = (0..body.pages.len())
+                .map(|i| flatten::PageBoxes {
+                    boxes: doc.redaction_boxes_on(i, self.hide_length),
+                    size: body.pages[i].size.unwrap_or((1, 1)),
+                })
+                .collect();
+            return self.start_pdf_export(ctx, body.bytes.clone(), pages, path);
+        }
         let bytes = match doc.image() {
             Some(_) => match self.burned_image(doc).map(|img| export::encode_image(&img, format)) {
                 Some(Ok(b)) => b,
@@ -436,11 +488,63 @@ impl IvredApp {
                 None => return,
             },
         };
-        match export::write_output(self.source.as_deref(), &path, &bytes) {
+        self.save(&path, &bytes, "");
+    }
+
+    /// Writes an export (never over the original) and reports it.
+    fn save(&mut self, path: &Path, bytes: &[u8], detail: &str) {
+        let Some(doc) = &self.doc else { return };
+        match export::write_output(self.source.as_deref(), path, bytes) {
             Ok(()) => {
                 let file = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                self.info = Some(format!("Saved {file}{}", Self::unread_note(doc)));
+                self.info = Some(format!("Saved {file}{detail}{}", Self::unread_note(doc)));
                 self.error = None;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// Flattens the PDF on a worker thread; [`Self::poll_export`] saves it.
+    fn start_pdf_export(
+        &mut self,
+        ctx: &egui::Context,
+        bytes: zeroize::Zeroizing<Vec<u8>>,
+        pages: Vec<flatten::PageBoxes>,
+        path: PathBuf,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        let (options, pad, repaint, total) = (self.pdf_export, self.padding, ctx.clone(), pages.len());
+        std::thread::spawn(move || {
+            let result = flatten::flatten(&bytes, &pages, pad, options, |done| {
+                let _ = tx.send(ExportMessage::Progress(done));
+                repaint.request_repaint();
+            });
+            drop(bytes);
+            let _ = tx.send(ExportMessage::Done(result.map_err(|e| e.to_string())));
+            repaint.request_repaint();
+        });
+        self.export_job = Some(ExportJob { gen_: self.doc_gen, rx, path, done: 0, total });
+        self.info = None;
+    }
+
+    fn poll_export(&mut self) {
+        let Some(job) = &mut self.export_job else { return };
+        let mut finished = None;
+        while let Ok(msg) = job.rx.try_recv() {
+            match msg {
+                ExportMessage::Progress(n) => job.done = n,
+                ExportMessage::Done(r) => finished = Some(r),
+            }
+        }
+        let Some(result) = finished else { return };
+        let job = self.export_job.take().expect("checked above");
+        if job.gen_ != self.doc_gen {
+            return;
+        }
+        match result {
+            Ok(bytes) => {
+                let size = bytes.len() as f64 / 1_048_576.0;
+                self.save(&job.path, &bytes, &format!(" ({} pages, {size:.1} MB)", job.total));
             }
             Err(e) => self.error = Some(e),
         }
@@ -461,7 +565,7 @@ impl IvredApp {
     }
 
     fn copy(&mut self) {
-        if self.output_ready().is_err() {
+        if self.copy_ready().is_err() {
             return;
         }
         let Some(doc) = &self.doc else { return };
@@ -525,10 +629,10 @@ impl IvredApp {
             self.paste(ctx);
         }
         if save {
-            self.request(Output::Export);
+            self.request(ctx, Output::Export);
         }
         if copy {
-            self.request(Output::Copy);
+            self.request(ctx, Output::Copy);
         }
         if let Some(path) = dropped {
             self.open_path(ctx, &path);
@@ -564,14 +668,15 @@ impl IvredApp {
             #[cfg(feature = "harness")]
             crate::demo::mark(ui.ctx(), crate::demo::EXPORT, export.rect);
             if export.clicked() {
-                self.request(Output::Export);
+                self.request(&ctx, Output::Export);
             }
+            let copy_ready = self.copy_ready();
             let copy = ui
-                .add_enabled(ready.is_ok(), egui::Button::new("Copy"))
+                .add_enabled(copy_ready.is_ok(), egui::Button::new("Copy"))
                 .on_hover_text("Copy the redacted result (Ctrl+C), kept out of clipboard history")
-                .on_disabled_hover_text(why);
+                .on_disabled_hover_text(copy_ready.err().unwrap_or_default());
             if copy.clicked() {
-                self.request(Output::Copy);
+                self.request(&ctx, Output::Copy);
             }
             if ui.button("Settings").clicked() {
                 self.show_settings = !self.show_settings;
@@ -1046,7 +1151,10 @@ impl IvredApp {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if let Some(err) = &self.error {
+            if let Some(job) = &self.export_job {
+                ui.spinner();
+                ui.label(format!("Exporting page {} of {}…", (job.done + 1).min(job.total), job.total));
+            } else if let Some(err) = &self.error {
                 ui.colored_label(ERROR_TEXT, err);
                 if ui.small_button("Dismiss").clicked() {
                     self.error = None;
@@ -1104,6 +1212,29 @@ impl IvredApp {
             ui.add(egui::Slider::new(&mut self.padding, 0.0..=20.0).step_by(1.0).text("padding (px)"));
             ui.checkbox(&mut self.hide_length, "Hide length").on_hover_text(
                 "Widen each box to a fixed step (about four characters), or to the end of the line when                  nothing follows it, so the box width doesn't reveal how long the hidden text is. Boxes may                  then cover some neighbouring text.",
+            );
+            ui.separator();
+            ui.strong("PDF export");
+            ui.horizontal(|ui| {
+                ui.label("Resolution:");
+                for dpi in flatten::DPIS {
+                    ui.radio_value(&mut self.pdf_export.dpi, dpi, format!("{dpi} dpi"));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Pages:");
+                for images in [flatten::PageImages::Jpeg, flatten::PageImages::Lossless] {
+                    ui.radio_value(&mut self.pdf_export.images, images, images.label());
+                }
+            });
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Each page is saved as an image, so text in the export can't be selected or searched,                          and the file may be larger than the original.",
+                    )
+                    .weak(),
+                )
+                .wrap(),
             );
             ui.separator();
             ui.strong("Privacy");
@@ -1211,6 +1342,7 @@ impl eframe::App for IvredApp {
         let ctx = ui.ctx().clone();
         self.poll_ocr();
         self.poll_pages();
+        self.poll_export();
         self.handle_input(&ctx);
 
         egui::Panel::top("toolbar").show(ui, |ui| {

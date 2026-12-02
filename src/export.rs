@@ -24,6 +24,8 @@ pub enum Format {
     Jpg,
     Webp,
     Txt,
+    /// Flattened PDF (see `flatten`).
+    Pdf,
 }
 
 impl Format {
@@ -35,6 +37,7 @@ impl Format {
             Format::Jpg => "jpg",
             Format::Webp => "webp",
             Format::Txt => "txt",
+            Format::Pdf => "pdf",
         }
     }
 
@@ -44,6 +47,7 @@ impl Format {
             Format::Jpg => "JPG",
             Format::Webp => "WebP (lossless)",
             Format::Txt => "TXT",
+            Format::Pdf => "PDF (page images)",
         }
     }
 
@@ -99,7 +103,7 @@ pub fn encode_image(img: &Rgba, format: Format) -> Result<Zeroizing<Vec<u8>>, St
                 .write_image(&rgb, img.width, img.height, ExtendedColorType::Rgb8)
                 .map_err(err)?;
         }
-        Format::Txt => return Err("TXT is not an image format".into()),
+        Format::Txt | Format::Pdf => return Err(format!("{} is not an image format", format.label())),
     }
     Ok(out)
 }

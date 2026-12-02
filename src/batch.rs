@@ -2,15 +2,16 @@
 //! release builds of the app): `ivred --batch <in_dir> <out_dir>`.
 //!
 //! Redacts every supported file in `in_dir` (not recursive) with default
-//! settings, writes the outputs to `out_dir`, plus `report.json` and
+//! settings (or those of [`Settings`]), writes the outputs to `out_dir`, plus `report.json` and
 //! `report.html`. The reports hold locations, categories and counts, never
 //! matched text. Files ending in `.truth.json` (ground truth written by
 //! `tools/gen_synth.py`) are skipped.
 
 use crate::analyse;
 use crate::detect::{Confidence, Registry};
-use crate::document::{Document, OcrState, PageState, UNREAD_RULE};
+use crate::document::{Document, OcrState, PageState, UNREAD_RULE, burned_box};
 use crate::export::{self, Format};
+use crate::flatten;
 use crate::raster;
 use crate::text_io::{self, FileKind};
 use std::collections::BTreeMap;
@@ -22,6 +23,33 @@ use std::time::Instant;
 
 /// Same default as the app.
 const PADDING: f32 = 3.0;
+
+/// Export settings (the app's defaults unless given on the command line).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Settings {
+    pub flatten: flatten::Options,
+    pub hide_length: bool,
+}
+
+impl Settings {
+    /// `--dpi N`, `--lossless`, `--hide-length`.
+    pub fn from_args(args: &[String]) -> Result<Self, String> {
+        let mut s = Self::default();
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            match a.as_str() {
+                "--dpi" => {
+                    let n = it.next().and_then(|v| v.parse().ok()).filter(|n| flatten::DPIS.contains(n));
+                    s.flatten.dpi = n.ok_or(format!("--dpi takes one of {:?}", flatten::DPIS))?;
+                }
+                "--lossless" => s.flatten.images = flatten::PageImages::Lossless,
+                "--hide-length" => s.hide_length = true,
+                other => return Err(format!("unknown option {other}")),
+            }
+        }
+        Ok(s)
+    }
+}
 
 struct FileReport {
     file: String,
@@ -38,6 +66,9 @@ struct FileReport {
     /// `analyse::ANALYSIS_DPI`, and how many pages could not be read.
     pages: Vec<(u32, u32)>,
     page_errors: usize,
+    /// PDFs: size of the exported file and the time the export took.
+    output_bytes: usize,
+    export_millis: u128,
 }
 
 fn json_str(s: &str) -> String {
@@ -64,7 +95,7 @@ fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-fn process(path: &Path, out_dir: &Path, registry: &Registry) -> FileReport {
+fn process(path: &Path, out_dir: &Path, registry: &Registry, settings: Settings) -> FileReport {
     let file = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let start = Instant::now();
     let mut rep = FileReport {
@@ -79,6 +110,8 @@ fn process(path: &Path, out_dir: &Path, registry: &Registry) -> FileReport {
         unread: 0,
         pages: Vec::new(),
         page_errors: 0,
+        output_bytes: 0,
+        export_millis: 0,
     };
     let result = (|| -> Result<Document, String> {
         match text_io::kind_of(path) {
@@ -105,14 +138,13 @@ fn process(path: &Path, out_dir: &Path, registry: &Registry) -> FileReport {
                 }
                 let format = Format::from_name(&file).unwrap_or(Format::Png);
                 let img = doc.image().expect("image document");
-                let burned = export::burn_boxes(&img.image, &doc.redaction_boxes(false), PADDING);
+                let burned = export::burn_boxes(&img.image, &doc.redaction_boxes(settings.hide_length), PADDING);
                 let encoded = export::encode_image(&burned, format)?;
                 std::fs::write(out_dir.join(export::suggested_name(&file, format)), &*encoded)
                     .map_err(|e| e.to_string())?;
                 Ok(doc)
             }
             Some(FileKind::Pdf) => {
-                // Export arrives in M4; for now PDFs are analysed and reported.
                 rep.kind = "pdf";
                 let bytes = text_io::read_file(path, crate::pdf::MAX_PDF_BYTES)?;
                 let pages = crate::pdf::page_count(&bytes).map_err(|e| e.to_string())?;
@@ -135,6 +167,23 @@ fn process(path: &Path, out_dir: &Path, registry: &Registry) -> FileReport {
                         PageState::Failed(_) => rep.page_errors += 1,
                         _ => {}
                     }
+                }
+                // Like the app: no export while a page couldn't be read.
+                if rep.page_errors == 0 {
+                    let export_start = Instant::now();
+                    let body = doc.pdf().expect("pdf document");
+                    let boxes: Vec<flatten::PageBoxes> = (0..pages)
+                        .map(|i| flatten::PageBoxes {
+                            boxes: doc.redaction_boxes_on(i, settings.hide_length),
+                            size: body.pages[i].size.unwrap_or((1, 1)),
+                        })
+                        .collect();
+                    let out = flatten::flatten(&body.bytes, &boxes, PADDING, settings.flatten, |_| ())
+                        .map_err(|e| e.to_string())?;
+                    std::fs::write(out_dir.join(export::suggested_name(&file, Format::Pdf)), &*out)
+                        .map_err(|e| e.to_string())?;
+                    rep.output_bytes = out.len();
+                    rep.export_millis = export_start.elapsed().as_millis();
                 }
                 Ok(doc)
             }
@@ -163,10 +212,12 @@ fn process(path: &Path, out_dir: &Path, registry: &Registry) -> FileReport {
         let location = match size {
             // The area that is (or would be, if checked) burned in.
             Some((w, h)) => {
+                let ctx = doc.length_context(item.page, settings.hide_length);
                 let boxes: Vec<String> = item
                     .boxes
                     .iter()
                     .map(|b| {
+                        let b = burned_box(item, *b, ctx.as_ref());
                         let (x0, y0, x1, y1) = b.padded_pixels(PADDING, w, h);
                         format!("[{x0},{y0},{},{}]", x1 - x0, y1 - y0)
                     })
@@ -204,7 +255,7 @@ fn write_reports(out_dir: &Path, reports: &[FileReport]) -> Result<(), String> {
         let _ = writeln!(
             j,
             "{{\"file\":{},\"kind\":\"{}\",\"error\":{},\"millis\":{},\"language\":{},\"counts\":{{{}}},\
-             \"low_confidence\":{},\"unread\":{},\"dpi\":{},\"pages\":[{}],\"page_errors\":{},\"detections\":[{}]}}{}",
+             \"low_confidence\":{},\"unread\":{},\"dpi\":{},\"pages\":[{}],\"page_errors\":{},             \"output_bytes\":{},\"export_millis\":{},\"detections\":[{}]}}{}",
             json_str(&r.file),
             r.kind,
             r.error.as_deref().map_or("null".into(), json_str),
@@ -216,6 +267,8 @@ fn write_reports(out_dir: &Path, reports: &[FileReport]) -> Result<(), String> {
             analyse::ANALYSIS_DPI,
             r.pages.iter().map(|(w, h)| format!("[{w},{h}]")).collect::<Vec<_>>().join(","),
             r.page_errors,
+            r.output_bytes,
+            r.export_millis,
             r.detections.join(","),
             if i + 1 < reports.len() { "," } else { "" }
         );
@@ -264,7 +317,7 @@ fn write_reports(out_dir: &Path, reports: &[FileReport]) -> Result<(), String> {
 }
 
 /// Runs the batch. Returns a one-line summary.
-pub fn run(in_dir: &Path, out_dir: &Path) -> Result<String, String> {
+pub fn run(in_dir: &Path, out_dir: &Path, settings: Settings) -> Result<String, String> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(in_dir)
         .map_err(|e| format!("Cannot read {}: {e}", in_dir.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -286,7 +339,7 @@ pub fn run(in_dir: &Path, out_dir: &Path) -> Result<String, String> {
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(path) = files.get(i) else { break };
-                    let rep = process(path, out_dir, &registry);
+                    let rep = process(path, out_dir, &registry, settings);
                     results.lock().expect("no panics while locked")[i] = Some(rep);
                 }
             });
@@ -309,6 +362,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn settings_from_args() {
+        let args = |a: &[&str]| Settings::from_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let s = args(&[]).unwrap();
+        assert_eq!((s.flatten, s.hide_length), (flatten::Options::default(), false));
+        let s = args(&["--dpi", "300", "--lossless", "--hide-length"]).unwrap();
+        assert_eq!(s.flatten, flatten::Options { dpi: 300, images: flatten::PageImages::Lossless });
+        assert!(s.hide_length);
+        assert!(args(&["--dpi", "250"]).is_err());
+        assert!(args(&["--dpi"]).is_err());
+        assert!(args(&["--bogus"]).is_err());
+    }
+
+    #[test]
     fn batch_on_text_fixtures() {
         let out = std::env::temp_dir().join(format!("ivred-batch-test-{}", std::process::id()));
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -316,7 +382,7 @@ mod tests {
         let input = out.join("in");
         std::fs::create_dir_all(&input).unwrap();
         std::fs::copy(fixtures.join("sample.txt"), input.join("sample.txt")).unwrap();
-        run(&input, &out.join("out")).unwrap();
+        run(&input, &out.join("out"), Settings::default()).unwrap();
         let report = std::fs::read_to_string(out.join("out/report.json")).unwrap();
         let redacted = std::fs::read_to_string(out.join("out/sample_redacted.txt")).unwrap();
         std::fs::remove_dir_all(&out).unwrap();
