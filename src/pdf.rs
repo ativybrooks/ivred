@@ -255,15 +255,18 @@ fn scan_one(page: &PdfPage, dpi: f32) -> Result<PageScan, PdfError> {
         let rect = PixelRect::from_corners((a.0 as f32, a.1 as f32), (b.0 as f32, b.1 as f32));
         scan.chars.push((offset, rect));
     }
-    // Form field values are not in the text layer. Each filled text, combo
-    // or list field is added as its own line, every character boxed with the
-    // whole field, so a match covers the field.
     let quarter_turns = match page.rotation() {
         Ok(PdfPageRenderRotation::Degrees90) => 1,
         Ok(PdfPageRenderRotation::Degrees180) => 2,
         Ok(PdfPageRenderRotation::Degrees270) => 3,
         _ => 0,
     };
+    if quarter_turns != 0 {
+        reading_order(&mut scan, quarter_turns);
+    }
+    // Form field values are not in the text layer. Each filled text, combo
+    // or list field is added as its own line, every character boxed with the
+    // whole field, so a match covers the field.
     for annot in page.annotations().iter() {
         let Some(field) = annot.as_widget_annotation().and_then(|w| w.form_field()) else { continue };
         let value = field
@@ -341,4 +344,56 @@ fn field_label(text: &str, chars: &[(usize, PixelRect)], field: &PixelRect, quar
     }
     let skip = label.chars().count().saturating_sub(40);
     Zeroizing::new(label.chars().skip(skip).collect::<String>().trim().to_string())
+}
+
+/// On a rotated page PDFium orders the text objects of a line by where they
+/// appear on screen, so on a page turned upside down "Password: x" comes out
+/// as "x Password:". Within each line, words are put back in the order they
+/// run on the unrotated page (the page turned clockwise by `quarter_turns`
+/// has that direction pointing down, left or up on screen). Character
+/// boxes move with their words.
+fn reading_order(scan: &mut PageScan, quarter_turns: u8) {
+    let boxes: std::collections::HashMap<usize, PixelRect> = scan.chars.iter().copied().collect();
+    let along = |r: &PixelRect| match quarter_turns {
+        1 => r.y,
+        2 => -r.right(),
+        3 => -r.bottom(),
+        _ => r.x,
+    };
+    let old = std::mem::take(&mut scan.text);
+    let mut text = Zeroizing::new(String::with_capacity(old.len()));
+    let mut chars = Vec::with_capacity(scan.chars.len());
+    for (i, line) in old.split('\n').enumerate() {
+        if i > 0 {
+            text.push('\n');
+        }
+        let start = line.as_ptr() as usize - old.as_ptr() as usize;
+        let (body, cr) = line.strip_suffix('\r').map_or((line, ""), |b| (b, "\r"));
+        // Words with their byte range in `old` and position along the line;
+        // a word without boxes stays after the one before it.
+        let mut words: Vec<(f32, usize, &str)> = Vec::new();
+        let mut key = f32::MIN;
+        for word in body.split(char::is_whitespace).filter(|w| !w.is_empty()) {
+            let at = start + (word.as_ptr() as usize - line.as_ptr() as usize);
+            if let Some(r) = word.char_indices().find_map(|(o, _)| boxes.get(&(at + o))) {
+                key = along(r);
+            }
+            words.push((key, at, word));
+        }
+        words.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (n, (_, at, word)) in words.iter().enumerate() {
+            if n > 0 {
+                text.push(' ');
+            }
+            for (o, _) in word.char_indices() {
+                if let Some(r) = boxes.get(&(at + o)) {
+                    chars.push((text.len() + o, *r));
+                }
+            }
+            text.push_str(word);
+        }
+        text.push_str(cr);
+    }
+    scan.text = text;
+    scan.chars = chars;
 }

@@ -267,3 +267,31 @@ fn form_field_label_gives_context() {
         assert_eq!(&scan.text[pw.range.clone()], "Vt7#kq2Lz9", "only the value is redacted");
     }
 }
+
+/// On rotated pages PDFium can return a line's words in display order
+/// (reversed when the page is upside down); ivred restores the order the
+/// text was written in, so label rules ("Password: x") still work.
+#[test]
+fn rotated_pages_keep_reading_order() {
+    init();
+    let registry = Registry::with_default_rules();
+    for rotate in [0, 90, 180, 270] {
+        let lines: &[(f32, f32, &str)] =
+            &[(72.0, 700.0, "Password:"), (150.0, 700.0, "Vt7#kq2Lz9"), (72.0, 680.0, "Tel: +39 347 1234567")];
+        let bytes = build_pdf(&[Page { width: 595.0, height: 842.0, rotate, lines }]);
+        let mut scans = Vec::new();
+        pdf::scan_pages(&bytes, 72.0, |_, s| {
+            scans.push(s.unwrap());
+            true
+        })
+        .unwrap();
+        let scan = &scans[0];
+        assert!(scan.text.contains("Password: Vt7#kq2Lz9"), "rotate {rotate}: {:?}", scan.text.as_str());
+        let found = registry.scan(&scan.text, Source::Text, |_| true);
+        assert!(found.iter().any(|m| m.rule_id == "password"), "rotate {rotate}");
+        assert!(scan.chars.windows(2).all(|w| w[0].0 < w[1].0), "offsets stay sorted");
+        for (o, _) in &scan.chars {
+            assert!(!scan.text[*o..].starts_with(char::is_whitespace));
+        }
+    }
+}
