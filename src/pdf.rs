@@ -215,6 +215,15 @@ pub struct PageScan {
     pub unmapped: usize,
     /// Image objects drawn on the page (including inside Form XObjects).
     pub images: usize,
+    /// Each sizeable image on the page, cropped from `image`, so OCR can
+    /// read it on its own like a standalone image.
+    pub crops: Vec<ImageCrop>,
+}
+
+pub struct ImageCrop {
+    /// Where the image is, in pixels of [`PageScan::image`].
+    pub region: PixelRect,
+    pub image: Rgba,
 }
 
 pub fn page_count(bytes: &[u8]) -> Result<usize, PdfError> {
@@ -235,7 +244,9 @@ fn scan_one(page: &PdfPage, dpi: f32) -> Result<PageScan, PdfError> {
     let image = Rgba { width: w, height: h, pixels: Zeroizing::new(bitmap.as_rgba_bytes()) };
     drop(bitmap);
     let images = page.objects().iter().map(|o| count_images(&o, 0)).sum();
-    let mut scan = PageScan { image, text: Zeroizing::new(String::new()), chars: Vec::new(), unmapped: 0, images };
+    let crops = image_crops(page, &config, &image);
+    let mut scan =
+        PageScan { image, text: Zeroizing::new(String::new()), chars: Vec::new(), unmapped: 0, images, crops };
     let text = page.text().map_err(|e| PdfError::Invalid(e.to_string()))?;
     for c in text.chars().iter() {
         let ch = c.unicode_char().unwrap_or_else(|| {
@@ -410,4 +421,50 @@ fn count_images(obj: &PdfPageObject, depth: u8) -> usize {
         }
         _ => 0,
     }
+}
+
+/// Rectangle `r` (page points) in the pixels of a render made with `config`.
+fn to_pixels(page: &PdfPage, r: &PdfRect, config: &PdfRenderConfig) -> Option<PixelRect> {
+    let a = page.points_to_pixels(r.left(), r.bottom(), config).ok()?;
+    let b = page.points_to_pixels(r.right(), r.top(), config).ok()?;
+    Some(PixelRect::from_corners((a.0 as f32, a.1 as f32), (b.0 as f32, b.1 as f32)))
+}
+
+/// Copies `r` out of `img` (clipped to it).
+fn crop(img: &Rgba, r: &PixelRect) -> Option<Rgba> {
+    let x0 = (r.x.max(0.0) as u32).min(img.width);
+    let y0 = (r.y.max(0.0) as u32).min(img.height);
+    let x1 = (r.right().ceil().max(0.0) as u32).min(img.width);
+    let y1 = (r.bottom().ceil().max(0.0) as u32).min(img.height);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let mut pixels = Zeroizing::new(Vec::with_capacity(((x1 - x0) * (y1 - y0) * 4) as usize));
+    for y in y0..y1 {
+        let row = ((y * img.width + x0) * 4) as usize;
+        pixels.extend_from_slice(&img.pixels[row..row + ((x1 - x0) * 4) as usize]);
+    }
+    Some(Rgba { width: x1 - x0, height: y1 - y0, pixels })
+}
+
+/// Top-level images of at least half an inch by a quarter inch, cropped
+/// out of the page image. (Cropping from a sharper render at the image's own
+/// resolution was tried and measured: no better recall, up to 3x slower.)
+fn image_crops(page: &PdfPage, config: &PdfRenderConfig, image: &Rgba) -> Vec<ImageCrop> {
+    let mut out = Vec::new();
+    for obj in page.objects().iter() {
+        if obj.as_image_object().is_none() {
+            continue;
+        }
+        let Ok(bounds) = obj.bounds() else { continue };
+        let r = bounds.to_rect();
+        if r.width().value < 36.0 || r.height().value < 18.0 {
+            continue;
+        }
+        let Some(region) = to_pixels(page, &r, config) else { continue };
+        if let Some(image) = crop(image, &region) {
+            out.push(ImageCrop { region, image });
+        }
+    }
+    out
 }

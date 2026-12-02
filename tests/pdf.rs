@@ -350,3 +350,26 @@ fn ocr_runs_only_where_the_text_layer_falls_short() {
     assert_eq!(image.images, 1);
     assert!(analyse::needs_ocr(&image), "images always get OCR");
 }
+
+#[test]
+fn images_are_cropped_for_their_own_ocr() {
+    init();
+    // 200 x 100 pt at (72, 400) from the bottom-left of a 595 x 842 page,
+    // plus a 20 x 10 pt icon too small to hold a value.
+    let stream = "q 200 0 0 100 72 400 cm BI /W 2 /H 2 /CS /G /BPC 8 ID \x00\x7f\x7f\x00 EI Q\n\
+                  q 20 0 0 10 400 100 cm BI /W 2 /H 2 /CS /G /BPC 8 ID \x00\x7f\x7f\x00 EI Q\n";
+    let scan = first_scan(&page_with(stream));
+    assert_eq!(scan.images, 2);
+    assert_eq!(scan.crops.len(), 1, "icons are not cropped");
+    let c = &scan.crops[0];
+    let px = 200.0 / 72.0;
+    let want = [72.0 * px, (842.0 - 500.0) * px, 200.0 * px, 100.0 * px];
+    let got = [c.region.x, c.region.y, c.region.w, c.region.h];
+    for (g, w) in got.iter().zip(want) {
+        assert!((g - w).abs() <= 2.0, "region {got:?}, want {want:?}");
+    }
+    assert!(c.image.width.abs_diff(c.region.w as u32) <= 2 && c.image.height.abs_diff(c.region.h as u32) <= 2);
+    // The crop holds the page's pixels: the image is dark at its top-left.
+    let top_left = &c.image.pixels[(4 * c.image.width as usize + 4) * 4..][..3];
+    assert!(top_left.iter().all(|&v| v < 40), "{top_left:?}");
+}

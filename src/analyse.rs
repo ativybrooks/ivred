@@ -17,7 +17,15 @@ pub type PageResult = Result<(PageScan, Result<OcrPage, OcrError>), String>;
 pub fn pdf_pages(bytes: &[u8], mut each: impl FnMut(usize, PageResult) -> bool) -> Result<(), PdfError> {
     pdf::scan_pages(bytes, ANALYSIS_DPI, |i, scan| {
         let result = scan.map_err(|e| e.to_string()).map(|s| {
-            let ocr = if needs_ocr(&s) { crate::platform::ocr(&s.image) } else { Ok(not_needed()) };
+            let ocr = if !needs_ocr(&s) {
+                Ok(not_needed())
+            } else if crops_cover_page(&s) {
+                // A scanned page: the OCR of the scan itself is the page's
+                // OCR, so a failure there fails the page.
+                with_crops(not_needed(), &s, true)
+            } else {
+                crate::platform::ocr(&s.image).and_then(|p| with_crops(p, &s, false))
+            };
             (s, ocr)
         });
         each(i, result)
@@ -39,4 +47,42 @@ pub fn needs_ocr(scan: &PageScan) -> bool {
 /// The OCR result for a page whose text layer covers everything.
 fn not_needed() -> OcrPage {
     OcrPage { language: String::new(), lines: Vec::new(), passes: Vec::new(), unread: Vec::new() }
+}
+
+/// Adds the OCR of each embedded image, run on its own crop (its own
+/// background and text size, as for a standalone image), to the page's OCR
+/// as extra readings; unread areas inside images come from the crops. With
+/// `required`, a crop OCR failure fails the page; otherwise the page's own
+/// OCR already covered that image.
+fn with_crops(mut page: OcrPage, scan: &PageScan, required: bool) -> Result<OcrPage, OcrError> {
+    use crate::ocr::{OcrWord, covers};
+    use crate::raster::PixelRect;
+    for c in &scan.crops {
+        let found = match crate::platform::ocr(&c.image) {
+            Ok(f) => f,
+            Err(e) if required => return Err(e),
+            Err(_) => continue,
+        };
+        if page.language.is_empty() {
+            page.language = found.language.clone();
+        }
+        let map = |r: &PixelRect| PixelRect::new(c.region.x + r.x, c.region.y + r.y, r.w, r.h);
+        let lines = |ls: Vec<Vec<OcrWord>>| -> Vec<Vec<OcrWord>> {
+            ls.into_iter()
+                .map(|l| l.into_iter().map(|w| OcrWord { rect: map(&w.rect), text: w.text }).collect())
+                .collect()
+        };
+        page.unread.retain(|u| !covers(&c.region, u));
+        page.unread.extend(found.unread.iter().map(map));
+        page.passes.push(lines(found.lines));
+        page.passes.extend(found.passes.into_iter().map(lines));
+    }
+    Ok(page)
+}
+
+/// The page's images cover at least 90% of it (a scanned page).
+fn crops_cover_page(scan: &PageScan) -> bool {
+    let page = scan.image.width as f32 * scan.image.height as f32;
+    let covered: f32 = scan.crops.iter().map(|c| c.region.w * c.region.h).sum();
+    !scan.crops.is_empty() && covered >= 0.9 * page
 }

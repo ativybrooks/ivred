@@ -256,6 +256,21 @@ others; treat these numbers as a regression baseline, not a guarantee.
   real flags on blurred images (see *How well it works*).
 - **Blurred, downscaled and very small text is weak.** See the recall numbers
   above.
+- **Scanned pages in PDFs rely on OCR and are much weaker than text.** On the
+  synthetic PDF set, values in a PDF's text layer and form fields are found
+  100% of the time. Values inside images are not:
+
+  | Images in PDFs | Secrets | Redacted by default | Flagged |
+  |---|---:|---:|---:|
+  | Full-page scan, 200 dpi | 246 | 88.6% | 91.9% |
+  | Full-page scan, 300 dpi | 266 | 85.0% | 90.6% |
+  | Phone photo of a page (tilt, shadow, ~150–200 dpi) | 248 | 86.3% | 91.9% |
+  | Screenshots shrunk onto the page | 210 | 62.9% | 80.5% |
+
+  Each image is also read on its own, cropped out of the page (this raised
+  the shrunk-screenshot case from 55.7% to 62.9%). Reading each image at its
+  own, higher resolution was tried and dropped: at most +1 point, up to 3×
+  slower. Better scan OCR is planned for v2.2. **Check scanned pages by eye.**
 - **Not detected in v1:** names, postal addresses, dates of birth, and
   high-entropy strings without a known prefix.
 - **Copies in memory we cannot wipe.** The GUI library (egui) keeps its own
@@ -351,7 +366,8 @@ v2 fixtures (all fake, all git-ignored):
 ```
 
 `gen_synth_pdf.py` writes text, multi-page, scanned, mixed, form and
-password-protected PDFs, with tricky cases (subset fonts, Form XObjects,
+password-protected PDFs, realistic full-page scans (200 and 300 dpi, and
+phone photos with tilt and uneven light), with tricky cases (subset fonts, Form XObjects,
 character spacing, rotated pages) and secrets hidden where an export must
 never keep them: document info, XMP, attachments, JavaScript, annotations,
 bookmarks and an earlier incremental-update revision. `gen_synth_myinfo.py`
