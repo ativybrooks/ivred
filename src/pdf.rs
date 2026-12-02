@@ -208,7 +208,8 @@ pub struct PageScan {
     pub text: Zeroizing<String>,
     /// Byte offset in `text` and box of each character drawn on the page, in
     /// pixels of `image` (page rotation applied). Whitespace and characters
-    /// PDFium generates (line breaks) have no box.
+    /// PDFium generates (line breaks) have no box. Form field values follow
+    /// the page text, one line per field, boxed with the whole field.
     pub chars: Vec<(usize, PixelRect)>,
     /// Glyphs without a Unicode mapping; OCR of the image covers them.
     pub unmapped: usize,
@@ -254,6 +255,45 @@ fn scan_one(page: &PdfPage, dpi: f32) -> Result<PageScan, PdfError> {
         let rect = PixelRect::from_corners((a.0 as f32, a.1 as f32), (b.0 as f32, b.1 as f32));
         scan.chars.push((offset, rect));
     }
+    // Form field values are not in the text layer. Each filled text, combo
+    // or list field is added as its own line, every character boxed with the
+    // whole field, so a match covers the field.
+    let quarter_turns = match page.rotation() {
+        Ok(PdfPageRenderRotation::Degrees90) => 1,
+        Ok(PdfPageRenderRotation::Degrees180) => 2,
+        Ok(PdfPageRenderRotation::Degrees270) => 3,
+        _ => 0,
+    };
+    for annot in page.annotations().iter() {
+        let Some(field) = annot.as_widget_annotation().and_then(|w| w.form_field()) else { continue };
+        let value = field
+            .as_text_field()
+            .and_then(|f| f.value())
+            .or_else(|| field.as_combo_box_field().and_then(|f| f.value()))
+            .or_else(|| field.as_list_box_field().and_then(|f| f.value()));
+        let Some(value) = value.map(Zeroizing::new).filter(|v| !v.trim().is_empty()) else { continue };
+        let Ok(r) = annot.bounds() else { continue };
+        let (Ok(a), Ok(b)) =
+            (page.points_to_pixels(r.left(), r.bottom(), &config), page.points_to_pixels(r.right(), r.top(), &config))
+        else {
+            continue;
+        };
+        let rect = PixelRect::from_corners((a.0 as f32, a.1 as f32), (b.0 as f32, b.1 as f32));
+        // The visible label before the field ("Password:") goes in front of
+        // the value, so label-based rules work; it gets no boxes here.
+        let label = field_label(&scan.text, &scan.chars, &rect, quarter_turns);
+        scan.text.push('\n');
+        if !label.is_empty() {
+            scan.text.push_str(&label);
+            scan.text.push(' ');
+        }
+        for ch in value.chars() {
+            if !ch.is_whitespace() {
+                scan.chars.push((scan.text.len(), rect));
+            }
+            scan.text.push(ch);
+        }
+    }
     Ok(scan)
 }
 
@@ -272,4 +312,33 @@ pub fn scan_pages(
         }
     }
     Ok(())
+}
+
+/// Page text on the same row as `field` and before it in reading order
+/// (the page turned clockwise by `quarter_turns`), at most the last 40
+/// characters: the field's visible label, such as "Password:".
+fn field_label(text: &str, chars: &[(usize, PixelRect)], field: &PixelRect, quarter_turns: u8) -> Zeroizing<String> {
+    let before = |r: &PixelRect| {
+        let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let in_row_y = cy >= field.y && cy <= field.bottom();
+        let in_row_x = cx >= field.x && cx <= field.right();
+        match quarter_turns {
+            1 => in_row_x && r.bottom() <= field.y + 1.0,
+            2 => in_row_y && r.x >= field.right() - 1.0,
+            3 => in_row_x && r.y >= field.bottom() - 1.0,
+            _ => in_row_y && r.right() <= field.x + 1.0,
+        }
+    };
+    let mut label = Zeroizing::new(String::new());
+    let mut last_end = None;
+    for (offset, _) in chars.iter().filter(|(_, r)| before(r)) {
+        let Some(ch) = text[*offset..].chars().next() else { continue };
+        if last_end.is_some_and(|e| e != *offset) {
+            label.push(' ');
+        }
+        label.push(ch);
+        last_end = Some(offset + ch.len_utf8());
+    }
+    let skip = label.chars().count().saturating_sub(40);
+    Zeroizing::new(label.chars().skip(skip).collect::<String>().trim().to_string())
 }

@@ -45,6 +45,12 @@ fn build_pdf(pages: &[Page]) -> Vec<u8> {
         }
         objects.push(format!("<< /Length {} >>\nstream\n{stream}endstream", stream.len()));
     }
+    serialize(&objects)
+}
+
+/// Writes numbered objects (1, 2, ...) with a correct xref table; object 1
+/// is the catalog.
+fn serialize(objects: &[String]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, obj) in objects.iter().enumerate() {
@@ -189,5 +195,75 @@ fn text_boxes_land_on_the_rendered_glyphs_at_every_rotation() {
             180 => assert!(dx < -500.0 && dy.abs() < 2.0),
             _ => assert!(dy < -500.0 && dx.abs() < 2.0),
         }
+    }
+}
+
+/// One A4 page (optionally rotated) with an AcroForm text field holding
+/// `value` at [300 600 500 620] (no appearance stream) and a label in the
+/// page text.
+fn form_pdf(label: &str, value: &str, rotate: i32) -> Vec<u8> {
+    let stream = format!("BT /F1 12 Tf 72 605 Td ({label}) Tj ET\n");
+    serialize(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] /NeedAppearances true >> >>".into(),
+        "<< /Type /Pages /Kids [4 0 R] /Count 1 >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Rotate {rotate} \
+             /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R /Annots [6 0 R] >>"
+        ),
+        format!("<< /Length {} >>\nstream\n{stream}endstream", stream.len()),
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (contact) /V ({value}) /Rect [300 600 500 620] \
+             /P 4 0 R /F 4 /DA (/Helv 10 Tf 0 g) >>"
+        ),
+    ])
+}
+
+/// Form field values are not in the text layer; they are added to the
+/// scan, boxed with the whole field, at every rotation.
+#[test]
+fn form_field_values_are_scanned_with_the_field_box() {
+    init();
+    let registry = Registry::with_default_rules();
+    for rotate in [0, 90] {
+        let mut scans = Vec::new();
+        pdf::scan_pages(&form_pdf("Contact:", "lia.ferri@example.org", rotate), 72.0, |_, s| {
+            scans.push(s.unwrap());
+            true
+        })
+        .unwrap();
+        let scan = &scans[0];
+        assert!(scan.text.contains("\nContact: lia.ferri@example.org"), "{:?}", scan.text.as_str());
+        let found = registry.scan(&scan.text, Source::Text, |_| true);
+        let email = found.iter().find(|m| m.rule_id == "email").expect("field value detected");
+        assert_eq!(&scan.text[email.range.clone()], "lia.ferri@example.org");
+        let boxes: Vec<_> = scan.chars.iter().filter(|(o, _)| email.range.contains(o)).map(|(_, r)| *r).collect();
+        assert!(boxes.windows(2).all(|w| w[0] == w[1]), "every character has the field box");
+        // 72 dpi: 1 px per point. The field is 200 x 20 pt at x 300, top 222;
+        // turned 90 degrees clockwise its left edge is at 842 - 242 = 600.
+        let r = boxes[0];
+        let expect = if rotate == 0 { [300.0, 222.0, 200.0, 20.0] } else { [600.0, 300.0, 20.0, 200.0] };
+        let got = [r.x, r.y, r.w, r.h];
+        assert!(got.iter().zip(expect).all(|(g, e)| (g - e).abs() <= 1.0), "rotate {rotate}: {got:?} != {expect:?}");
+    }
+}
+
+/// A password in a field is found through the label printed before it.
+#[test]
+fn form_field_label_gives_context() {
+    init();
+    let registry = Registry::with_default_rules();
+    for rotate in [0, 90, 180, 270] {
+        let mut scans = Vec::new();
+        pdf::scan_pages(&form_pdf("Password:", "Vt7#kq2Lz9", rotate), 72.0, |_, s| {
+            scans.push(s.unwrap());
+            true
+        })
+        .unwrap();
+        let scan = &scans[0];
+        let found = registry.scan(&scan.text, Source::Text, |_| true);
+        let pw = found.iter().find(|m| m.rule_id == "password");
+        let pw = pw.unwrap_or_else(|| panic!("rotate {rotate}: no password in {:?}", scan.text.as_str()));
+        assert_eq!(&scan.text[pw.range.clone()], "Vt7#kq2Lz9", "only the value is redacted");
     }
 }
