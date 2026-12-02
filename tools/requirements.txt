@@ -1,3 +1,10 @@
+# Development tools only (test-data generators, harness checks, README
+# images). Never shipped: a release contains ivred.exe, pdfium.dll and
+# licence files, nothing from this list.
 faker==37.*
 pillow==11.*
 numpy==2.*
+# PDF fixtures and the PDF leak checker; exact pins.
+reportlab==5.1.0      # BSD-3-Clause, writes the fake PDFs (5.1.1+ needs Pillow 13)
+charset-normalizer==3.5.3  # MIT, required by reportlab
+pypdf==7.2.0          # BSD-3-Clause, edits and inspects PDFs like an attacker would
