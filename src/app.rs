@@ -7,11 +7,13 @@ use eframe::egui::{
     containers::scroll_area::{DragScroll, ScrollSource},
     text::LayoutJob,
 };
+use ivred::analyse::{self, PageResult};
 use ivred::detect::{Confidence, Registry};
-use ivred::document::{Document, OcrState, UNREAD_RULE};
+use ivred::document::{Document, OcrState, PageState, UNREAD_RULE};
 use ivred::export::{self, Format};
 use ivred::metadata;
 use ivred::ocr::{OcrError, OcrPage};
+use ivred::pdf;
 use ivred::platform::{self, CaptureProtection, FileFilter, WindowId};
 use ivred::raster::{self, PixelRect, Rgba};
 use ivred::redact::BLOCK;
@@ -24,10 +26,11 @@ use zeroize::Zeroize;
 const FILTERS: &[FileFilter] = &[
     FileFilter {
         name: "Supported files",
-        extensions: &["txt", "md", "csv", "json", "log", "png", "jpg", "jpeg", "webp", "bmp"],
+        extensions: &["txt", "md", "csv", "json", "log", "png", "jpg", "jpeg", "webp", "bmp", "pdf"],
     },
     FileFilter { name: "Text files", extensions: &["txt", "md", "csv", "json", "log"] },
     FileFilter { name: "Images", extensions: &["png", "jpg", "jpeg", "webp", "bmp"] },
+    FileFilter { name: "PDF documents", extensions: &["pdf"] },
 ];
 
 const PAPER: Color32 = Color32::from_gray(248);
@@ -42,6 +45,8 @@ const DRAW_OUTLINE: Color32 = Color32::from_rgb(220, 40, 40);
 const UNREAD: Color32 = Color32::from_rgb(200, 60, 200);
 
 type OcrMessage = (u64, Result<OcrPage, OcrError>);
+/// (document generation, page index, analysed page)
+type PageMessage = (u64, usize, PageResult);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Output {
@@ -63,6 +68,10 @@ pub struct IvredApp {
     /// previous document is ignored.
     doc_gen: u64,
     ocr_rx: Option<mpsc::Receiver<OcrMessage>>,
+    /// Analysed PDF pages arriving from the worker thread.
+    page_rx: Option<mpsc::Receiver<PageMessage>>,
+    /// Box to scroll into view on the next frame (after "Show").
+    scroll_to: Option<PixelRect>,
     error: Option<String>,
     /// Confirmation of the last export/copy, shown in the status bar.
     info: Option<String>,
@@ -105,6 +114,8 @@ impl IvredApp {
             doc: None,
             doc_gen: 0,
             ocr_rx: None,
+            page_rx: None,
+            scroll_to: None,
             error: None,
             info: None,
             source: None,
@@ -132,6 +143,8 @@ impl IvredApp {
         self.source = None;
         self.info = None;
         self.ocr_rx = None;
+        self.page_rx = None; // the worker stops at its next page
+        self.scroll_to = None;
         self.drag_from = None;
         self.doc_gen += 1;
     }
@@ -170,6 +183,90 @@ impl IvredApp {
         self.error = None;
     }
 
+    /// Opens a PDF: shows the first page at once and analyses every page on
+    /// a worker thread (text layer + OCR), page by page. PDFium is loaded
+    /// here, on the first PDF; if it is missing or refused, only PDFs are
+    /// off and the message says so.
+    fn set_pdf_doc(&mut self, ctx: &egui::Context, name: String, bytes: zeroize::Zeroizing<Vec<u8>>) {
+        let pages = match pdf::page_count(&bytes) {
+            Ok(0) => return self.error = Some("This PDF has no pages.".into()),
+            Ok(n) => n,
+            Err(e) => return self.error = Some(e.to_string()),
+        };
+        self.close_doc();
+        let (tx, rx) = mpsc::channel();
+        let (gen_, input, repaint) = (self.doc_gen, bytes.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let result = analyse::pdf_pages(&input, |i, page| {
+                let open = tx.send((gen_, i, page)).is_ok();
+                repaint.request_repaint();
+                open // stop when the document was closed
+            });
+            if let Err(e) = result {
+                let _ = tx.send((gen_, usize::MAX, Err(e.to_string())));
+                repaint.request_repaint();
+            }
+        });
+        self.page_rx = Some(rx);
+        self.doc = Some(Document::from_pdf(name, bytes, pages));
+        self.show_page(ctx, 0);
+        self.fit_pending = true;
+        self.error = None;
+    }
+
+    /// Renders `page` for the preview (the same resolution the analysis uses,
+    /// so boxes line up).
+    fn show_page(&mut self, ctx: &egui::Context, page: usize) {
+        let Some(body) = self.doc.as_mut().and_then(Document::pdf_mut) else { return };
+        if page >= body.pages.len() {
+            return;
+        }
+        body.current = page;
+        self.drag_from = None;
+        match pdf::render_page(&body.bytes, page, analyse::ANALYSIS_DPI) {
+            Ok(img) => {
+                body.pages[page].size.get_or_insert((img.width, img.height));
+                self.texture = Some(upload_texture(ctx, &img));
+            }
+            Err(e) => {
+                self.texture = None;
+                self.error = Some(e.to_string());
+            }
+        }
+    }
+
+    fn poll_pages(&mut self) {
+        #[cfg(feature = "harness")]
+        if self.demo.as_ref().is_some_and(|d| !d.ocr_allowed()) {
+            return; // the demo shows the spinner for a fixed time
+        }
+        let Some(rx) = &self.page_rx else { return };
+        let mut got = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            got.push(msg);
+        }
+        for (gen_, page, result) in got {
+            if gen_ != self.doc_gen {
+                continue;
+            }
+            let Some(mut doc) = self.doc.take() else { return };
+            if page == usize::MAX {
+                // The document itself could not be read: every page still
+                // pending is marked failed, never left looking clean.
+                let n = doc.pdf().map_or(0, |b| b.pages.len());
+                let err = result.err().unwrap_or_default();
+                for i in 0..n {
+                    if doc.pdf().is_some_and(|b| matches!(b.pages[i].state, PageState::Pending)) {
+                        doc.set_page_scan(i, Err(err.clone()), &self.registry, self.is_enabled());
+                    }
+                }
+            } else {
+                doc.set_page_scan(page, result, &self.registry, self.is_enabled());
+            }
+            self.doc = Some(doc);
+        }
+    }
+
     fn poll_ocr(&mut self) {
         #[cfg(feature = "harness")]
         if self.demo.as_ref().is_some_and(|d| !d.ocr_allowed()) {
@@ -206,7 +303,10 @@ impl IvredApp {
                 Ok(bytes) => self.set_image_doc(ctx, name, &bytes),
                 Err(e) => self.error = Some(e),
             },
-            Some(FileKind::Pdf) => self.error = Some("PDFs can't be opened in this build yet.".into()),
+            Some(FileKind::Pdf) => match text_io::read_file(path, pdf::MAX_PDF_BYTES) {
+                Ok(bytes) => self.set_pdf_doc(ctx, name, bytes),
+                Err(e) => self.error = Some(e),
+            },
             None => self.error = Some(format!("Unsupported file type: {name}")),
         }
         if self.error.is_none() {
@@ -218,9 +318,8 @@ impl IvredApp {
     fn output_ready(&self) -> Result<(), &'static str> {
         match &self.doc {
             None => Err("Open a file or paste something first"),
-            Some(d) if d.image().is_some_and(|b| matches!(b.ocr, OcrState::Running)) => {
-                Err("Waiting for text recognition to finish")
-            }
+            Some(d) if d.pdf().is_some() => Err("Exporting PDFs isn't available in this build yet"),
+            Some(d) if d.analysing() => Err("Waiting for text recognition to finish"),
             Some(_) => Ok(()),
         }
     }
@@ -501,6 +600,8 @@ impl IvredApp {
         };
         let mut changed = false;
         let mut first_item = true;
+        // "Show" on a PDF item: go to its page and scroll to its box.
+        let mut jump: Option<(usize, Option<PixelRect>)> = None;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             if let Some(body) = doc.image() {
                 match &body.ocr {
@@ -515,89 +616,142 @@ impl IvredApp {
                 }
                 ui.add_space(4.0);
             }
-            let ocr_running = doc.image().is_some_and(|b| matches!(b.ocr, OcrState::Running));
-            if doc.items.is_empty() && !ocr_running {
+            if let Some(body) = doc.pdf() {
+                pdf_status(ui, body);
+                ui.add_space(4.0);
+            }
+            if doc.items.is_empty() && !doc.analysing() {
                 ui.label("Nothing detected.");
             }
 
-            for rule in self.registry.rules() {
-                let idx: Vec<usize> =
-                    doc.items.iter().enumerate().filter(|(_, it)| it.m.rule_id == rule.id()).map(|(i, _)| i).collect();
-                if idx.is_empty() {
+            // Images and text: one group per rule. PDFs: one section per
+            // page, then one group per rule inside it.
+            let pages: Vec<Option<usize>> = match doc.pdf() {
+                Some(b) => (0..b.pages.len()).map(Some).collect(),
+                None => vec![None],
+            };
+            for page in pages {
+                let on_page: Vec<usize> =
+                    (0..doc.items.len()).filter(|&i| page.is_none_or(|p| doc.items[i].page == p)).collect();
+                if on_page.is_empty() {
                     continue;
                 }
-                let checked = idx.iter().filter(|&&i| doc.items[i].checked).count();
-                let mut all = checked == idx.len();
-                let id = ui.make_persistent_id(rule.id());
-                CollapsingState::load_with_default_open(ui.ctx(), id, true)
-                    .show_header(ui, |ui| {
-                        let cb = Checkbox::new(&mut all, format!("{} ({})", rule.label(), idx.len()))
-                            .indeterminate(checked > 0 && checked < idx.len());
-                        if ui.add(cb).changed() {
-                            for &i in &idx {
-                                doc.items[i].checked = all;
+                ui.push_id(page, |ui| {
+                    let mut body = |ui: &mut egui::Ui| {
+                        for rule in self.registry.rules() {
+                            let idx: Vec<usize> =
+                                on_page.iter().copied().filter(|&i| doc.items[i].m.rule_id == rule.id()).collect();
+                            if idx.is_empty() {
+                                continue;
                             }
-                            changed = true;
+                            let checked = idx.iter().filter(|&&i| doc.items[i].checked).count();
+                            let mut all = checked == idx.len();
+                            let id = ui.make_persistent_id(rule.id());
+                            CollapsingState::load_with_default_open(ui.ctx(), id, true)
+                                .show_header(ui, |ui| {
+                                    let cb = Checkbox::new(&mut all, format!("{} ({})", rule.label(), idx.len()))
+                                        .indeterminate(checked > 0 && checked < idx.len());
+                                    if ui.add(cb).changed() {
+                                        for &i in &idx {
+                                            doc.items[i].checked = all;
+                                        }
+                                        changed = true;
+                                    }
+                                })
+                                .body(|ui| {
+                                    for &i in &idx {
+                                        let item = &mut doc.items[i];
+                                        let mut text = RichText::new(&item.m.masked).monospace();
+                                        if item.m.confidence == Confidence::Low {
+                                            text = text.color(LOW_TEXT);
+                                        }
+                                        ui.horizontal(|ui| {
+                                            let mut r = ui.checkbox(&mut item.checked, text);
+                                            #[cfg(feature = "harness")]
+                                            if first_item {
+                                                crate::demo::mark(ui.ctx(), crate::demo::FIRST_ITEM, r.rect);
+                                            }
+                                            first_item = false;
+                                            if !item.m.kind.is_empty() {
+                                                r = r.on_hover_text(item.m.kind);
+                                            }
+                                            if item.m.confidence == Confidence::Low {
+                                                r = r.on_hover_text(
+                                                    "Low confidence: the checksum failed or there is no context. \
+                                                     Check before redacting.",
+                                                );
+                                            }
+                                            changed |= r.changed();
+                                            if page.is_some()
+                                                && ui
+                                                    .small_button("Show")
+                                                    .on_hover_text("Show it on the page")
+                                                    .clicked()
+                                            {
+                                                jump = Some((item.page, item.boxes.first().copied()));
+                                            }
+                                        });
+                                    }
+                                });
                         }
-                    })
-                    .body(|ui| {
-                        for &i in &idx {
-                            let item = &mut doc.items[i];
-                            let mut text = RichText::new(&item.m.masked).monospace();
-                            if item.m.confidence == Confidence::Low {
-                                text = text.color(LOW_TEXT);
-                            }
-                            let mut r = ui.checkbox(&mut item.checked, text);
-                            #[cfg(feature = "harness")]
-                            if first_item {
-                                crate::demo::mark(ui.ctx(), crate::demo::FIRST_ITEM, r.rect);
-                            }
-                            first_item = false;
-                            if !item.m.kind.is_empty() {
-                                r = r.on_hover_text(item.m.kind);
-                            }
-                            if item.m.confidence == Confidence::Low {
-                                r = r.on_hover_text(
-                                    "Low confidence: the checksum failed or there is no context. Check before redacting.",
-                                );
-                            }
-                            changed |= r.changed();
-                        }
-                    });
-            }
 
-            // Areas that look like text but no OCR pass could read.
-            let unread: Vec<usize> =
-                doc.items.iter().enumerate().filter(|(_, it)| it.m.rule_id == UNREAD_RULE).map(|(i, _)| i).collect();
-            if !unread.is_empty() {
-                ui.separator();
-                ui.colored_label(
-                    UNREAD,
-                    format!("{} area(s) look like text that OCR could not read. Check them:", unread.len()),
-                );
-                let checked = unread.iter().filter(|&&i| doc.items[i].checked).count();
-                let mut all = checked == unread.len();
-                let cb = Checkbox::new(&mut all, "Redact all unread areas")
-                    .indeterminate(checked > 0 && checked < unread.len());
-                if ui.add(cb).changed() {
-                    unread.iter().for_each(|&i| doc.items[i].checked = all);
-                    changed = true;
-                }
-                ui.indent("unread", |ui| {
-                    for &i in &unread {
-                        let item = &mut doc.items[i];
-                        changed |= ui.checkbox(&mut item.checked, item.m.masked.as_str()).changed();
+                        // Areas that look like text but no OCR pass could read.
+                        let unread: Vec<usize> =
+                            on_page.iter().copied().filter(|&i| doc.items[i].m.rule_id == UNREAD_RULE).collect();
+                        if !unread.is_empty() {
+                            ui.separator();
+                            ui.colored_label(
+                                UNREAD,
+                                format!("{} area(s) look like text that OCR could not read. Check them:", unread.len()),
+                            );
+                            let checked = unread.iter().filter(|&&i| doc.items[i].checked).count();
+                            let mut all = checked == unread.len();
+                            let cb = Checkbox::new(&mut all, "Redact all unread areas")
+                                .indeterminate(checked > 0 && checked < unread.len());
+                            if ui.add(cb).changed() {
+                                unread.iter().for_each(|&i| doc.items[i].checked = all);
+                                changed = true;
+                            }
+                            ui.indent("unread", |ui| {
+                                for &i in &unread {
+                                    let item = &mut doc.items[i];
+                                    ui.horizontal(|ui| {
+                                        changed |= ui.checkbox(&mut item.checked, item.m.masked.as_str()).changed();
+                                        if page.is_some() && ui.small_button("Show").clicked() {
+                                            jump = Some((item.page, item.boxes.first().copied()));
+                                        }
+                                    });
+                                }
+                            });
+                        }
+                    };
+                    match page {
+                        None => body(ui),
+                        Some(p) => {
+                            let id = ui.make_persistent_id("page");
+                            let mut go = false;
+                            CollapsingState::load_with_default_open(ui.ctx(), id, true)
+                                .show_header(ui, |ui| {
+                                    ui.strong(format!("Page {} ({})", p + 1, on_page.len()));
+                                    go = ui.small_button("Go to page").clicked();
+                                })
+                                .body(body);
+                            if go {
+                                jump = Some((p, None));
+                            }
+                        }
                     }
                 });
             }
 
-            if let Some(body) = doc.image_mut() {
+            let page_note = doc.pdf().map(|b| format!(" on page {}", b.current + 1)).unwrap_or_default();
+            if let Some(manual) = doc.manual_mut() {
                 ui.separator();
-                ui.strong(format!("Manual boxes ({})", body.manual.len()));
+                ui.strong(format!("Manual boxes{page_note} ({})", manual.len()));
                 let mut remove = None;
                 // A grid keeps every Remove button in one column.
                 egui::Grid::new("manual_boxes").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
-                    for (i, b) in body.manual.iter().enumerate() {
+                    for (i, b) in manual.iter().enumerate() {
                         ui.label(format!("Box {}", i + 1));
                         ui.label(format!("{:.0}×{:.0} px", b.w, b.h));
                         if ui.small_button("Remove").clicked() {
@@ -607,9 +761,11 @@ impl IvredApp {
                     }
                 });
                 if let Some(i) = remove {
-                    body.manual.remove(i);
+                    manual.remove(i);
                 }
+            }
 
+            if let Some(body) = doc.image() {
                 ui.separator();
                 ui.strong("Image metadata");
                 if body.metadata.is_empty() {
@@ -621,9 +777,31 @@ impl IvredApp {
                     }
                 }
             }
+            if doc.pdf().is_some() {
+                ui.separator();
+                ui.strong("PDF contents");
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Export will rebuild the PDF from page images, so document info, XMP metadata, \
+                             attachments, scripts, comments, form fields, bookmarks and earlier versions are \
+                             never copied.",
+                        )
+                        .weak(),
+                    )
+                    .wrap(),
+                );
+            }
         });
         if changed {
             self.invalidate_preview();
+        }
+        if let Some((page, target)) = jump {
+            let ctx = ui.ctx().clone();
+            if self.doc.as_ref().is_some_and(|d| d.current_page() != page) {
+                self.show_page(&ctx, page);
+            }
+            self.scroll_to = target;
         }
     }
 
@@ -677,7 +855,7 @@ impl IvredApp {
             ui.centered_and_justified(|ui| {
                 ui.label(
                     RichText::new(
-                        "Drop a file here, or use Open / Paste\n\nText: TXT, MD, CSV, JSON, LOG\nImages: PNG, JPG, WebP, BMP",
+                        "Drop a file here, or use Open / Paste\n\nText: TXT, MD, CSV, JSON, LOG\nImages: PNG, JPG, WebP, BMP\nPDF",
                     )
                     .size(18.0)
                     .weak(),
@@ -698,19 +876,31 @@ impl IvredApp {
                 });
             });
         } else {
+            let is_pdf = doc.pdf().is_some();
+            if is_pdf {
+                egui::Panel::top("page_bar").show_separator_line(false).show(ui, |ui| self.page_bar(ui));
+            }
             // Permanent reminder: OCR is never a guarantee.
+            let note = if is_pdf {
+                "Note: text in pictures and scans is read by OCR, which can miss text. Check every page."
+            } else {
+                "Note: OCR can miss text, check the image before exporting."
+            };
             egui::Panel::bottom("ocr_note").show_separator_line(false).show(ui, |ui| {
-                ui.colored_label(LOW_TEXT, "Note: OCR can miss text, check the image before exporting.");
+                ui.colored_label(LOW_TEXT, note);
             });
             self.image_preview(ui);
         }
     }
 
     fn image_preview(&mut self, ui: &mut egui::Ui) {
-        let Self { doc: Some(doc), texture: Some(texture), zoom, fit_pending, padding, drag_from, .. } = self else {
+        let Self { doc: Some(doc), texture: Some(texture), zoom, fit_pending, padding, drag_from, scroll_to, .. } =
+            self
+        else {
             return;
         };
-        let Some((iw, ih)) = doc.image().map(|b| (b.image.width, b.image.height)) else { return };
+        let Some((iw, ih)) = doc.canvas_size() else { return };
+        let page = doc.current_page();
         if *fit_pending {
             let avail = ui.available_size() - Vec2::splat(16.0);
             *zoom = (avail.x / iw as f32).min(avail.y / ih as f32).clamp(0.05, 1.0);
@@ -737,7 +927,10 @@ impl IvredApp {
                 (((p.x - rect.min.x) / zoom).clamp(0.0, iw as f32), ((p.y - rect.min.y) / zoom).clamp(0.0, ih as f32))
             };
 
-            for item in &doc.items {
+            if let Some(target) = scroll_to.take() {
+                ui.scroll_to_rect(burn_rect(&target), Some(Align::Center));
+            }
+            for item in doc.items.iter().filter(|i| i.page == page) {
                 for b in &item.boxes {
                     if item.checked {
                         painter.rect_filled(burn_rect(b), 0.0, Color32::BLACK);
@@ -753,10 +946,8 @@ impl IvredApp {
                     }
                 }
             }
-            if let Some(body) = doc.image() {
-                for b in &body.manual {
-                    painter.rect_filled(burn_rect(b), 0.0, Color32::BLACK);
-                }
+            for b in doc.manual() {
+                painter.rect_filled(burn_rect(b), 0.0, Color32::BLACK);
             }
 
             // Draw a new box by dragging.
@@ -780,9 +971,9 @@ impl IvredApp {
                 let r = PixelRect::from_corners(from, to);
                 if r.w >= 3.0
                     && r.h >= 3.0
-                    && let Some(body) = doc.image_mut()
+                    && let Some(manual) = doc.manual_mut()
                 {
-                    body.manual.push(r);
+                    manual.push(r);
                 }
             }
 
@@ -795,15 +986,45 @@ impl IvredApp {
                     let (x0, y0, x1, y1) = r.padded_pixels(pad, iw, ih);
                     x >= x0 as f32 && x <= x1 as f32 && y >= y0 as f32 && y <= y1 as f32
                 };
-                let manual_hit = doc.image().and_then(|b| b.manual.iter().rposition(&hit));
-                if let Some(i) = manual_hit {
-                    doc.image_mut().expect("image doc").manual.remove(i);
-                } else if let Some(item) = doc.items.iter_mut().find(|it| it.boxes.iter().any(&hit)) {
+                let manual_hit = doc.manual().iter().rposition(&hit);
+                if let (Some(i), Some(manual)) = (manual_hit, doc.manual_mut()) {
+                    manual.remove(i);
+                } else if let Some(item) = doc.items.iter_mut().find(|it| it.page == page && it.boxes.iter().any(&hit))
+                {
                     item.checked = !item.checked;
                 }
             }
             resp.on_hover_cursor(CursorIcon::Crosshair);
         });
+    }
+
+    /// Prev / Next and the page counter above a PDF.
+    fn page_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(body) = self.doc.as_ref().and_then(Document::pdf) else { return };
+        let (current, count) = (body.current, body.pages.len());
+        let state = match &body.pages[current].state {
+            PageState::Pending => Some((LOW_TEXT, "analysing…".to_string())),
+            PageState::Failed(e) => Some((ERROR_TEXT, format!("could not be read: {e}"))),
+            PageState::Done { ocr: OcrState::Failed(e), .. } => Some((ERROR_TEXT, format!("OCR failed: {e}"))),
+            PageState::Done { .. } => None,
+        };
+        let mut go = None;
+        ui.horizontal(|ui| {
+            if ui.add_enabled(current > 0, egui::Button::new("< Prev")).clicked() {
+                go = Some(current - 1);
+            }
+            ui.label(format!("Page {} of {count}", current + 1));
+            if ui.add_enabled(current + 1 < count, egui::Button::new("Next >")).clicked() {
+                go = Some(current + 1);
+            }
+            if let Some((color, text)) = state {
+                ui.colored_label(color, text);
+            }
+        });
+        if let Some(page) = go {
+            let ctx = ui.ctx().clone();
+            self.show_page(&ctx, page);
+        }
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -820,6 +1041,18 @@ impl IvredApp {
                 }
             } else if let Some(doc) = &self.doc {
                 let sel = doc.items.iter().filter(|i| i.checked).count();
+                if let Some(b) = doc.pdf() {
+                    let manual: usize = b.pages.iter().map(|p| p.manual.len()).sum();
+                    ui.label(format!(
+                        "{}  ·  {} pages  ·  {} of {} detections + {} manual boxes selected",
+                        doc.name,
+                        b.pages.len(),
+                        sel,
+                        doc.items.len(),
+                        manual
+                    ));
+                    return;
+                }
                 match doc.image() {
                     Some(b) => ui.label(format!(
                         "{}  ·  {}×{} px  ·  {} of {} detections + {} manual boxes will be burned in",
@@ -896,6 +1129,44 @@ impl IvredApp {
     }
 }
 
+/// Analysis progress, OCR languages and page errors for a PDF.
+fn pdf_status(ui: &mut egui::Ui, body: &ivred::document::PdfBody) {
+    let total = body.pages.len();
+    let done = body.pages.iter().filter(|p| !matches!(p.state, PageState::Pending)).count();
+    if done < total {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(format!("Reading pages: {done} of {total}…"));
+        });
+    }
+    let mut languages: Vec<&str> = body
+        .pages
+        .iter()
+        .filter_map(|p| match &p.state {
+            PageState::Done { ocr: OcrState::Done { language, .. }, .. } if !language.is_empty() => {
+                Some(language.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    languages.sort_unstable();
+    languages.dedup();
+    if !languages.is_empty() {
+        ui.weak(format!("OCR language: {}", languages.join(", ")));
+    }
+    for (i, p) in body.pages.iter().enumerate() {
+        match &p.state {
+            PageState::Failed(e) => {
+                _ = ui.colored_label(ERROR_TEXT, format!("Page {}: could not be read ({e})", i + 1))
+            }
+            PageState::Done { ocr: OcrState::Failed(e), .. } => {
+                ui.colored_label(ERROR_TEXT, format!("Page {}: {e}", i + 1));
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Uploads the image for display, downscaled if it exceeds the GPU's
 /// texture size limit (boxes are positioned in original pixels regardless).
 fn upload_texture(ctx: &egui::Context, img: &Rgba) -> TextureHandle {
@@ -919,6 +1190,7 @@ impl eframe::App for IvredApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_ocr();
+        self.poll_pages();
         self.handle_input(&ctx);
 
         egui::Panel::top("toolbar").show(ui, |ui| {
@@ -939,7 +1211,7 @@ impl eframe::App for IvredApp {
         #[cfg(feature = "harness")]
         if let Some(demo) = &mut self.demo {
             let ocr_done =
-                self.doc.as_ref().and_then(Document::image).is_some_and(|b| matches!(b.ocr, OcrState::Done { .. }));
+                self.doc.as_ref().is_some_and(|d| (d.image().is_some() || d.pdf().is_some()) && !d.analysing());
             demo.after_frame(&ctx, ocr_done);
         }
     }
