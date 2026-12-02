@@ -85,7 +85,7 @@ pub fn check_dll(path: &Path) -> Result<(), PdfError> {
     let bytes = std::fs::read(path).map_err(|_| missing())?;
     if sha256_hex(&bytes) != PDFIUM_SHA256 {
         return Err(PdfError::Unavailable(format!(
-            "{PDFIUM_DLL} is not the PDFium build this ivred was tested with ({PDFIUM_VERSION}), so it was not              loaded. Reinstall ivred from its release zip. {STILL_WORKS}"
+            "{PDFIUM_DLL} is not the PDFium build this ivred was tested with ({PDFIUM_VERSION}), so it was not loaded. Reinstall ivred from its release zip. {STILL_WORKS}"
         )));
     }
     Ok(())
@@ -156,10 +156,7 @@ pub fn render_page(bytes: &[u8], index: usize, dpi: f32) -> Result<Rgba, PdfErro
     let pdfium = pdfium()?;
     let doc = open(pdfium, bytes)?;
     let page = page(&doc, index)?;
-    let scale = (dpi / 72.0).min(MAX_RENDER_SIDE / page.width().value.max(page.height().value).max(1.0));
-    let width = ((page.width().value * scale).round() as i32).max(1);
-    let config = PdfRenderConfig::new().set_target_width(width).render_form_data(true);
-    let bitmap = page.render_with_config(&config).map_err(|e| PdfError::Invalid(e.to_string()))?;
+    let bitmap = page.render_with_config(&render_config(&page, dpi)).map_err(|e| PdfError::Invalid(e.to_string()))?;
     let (w, h) = (bitmap.width() as u32, bitmap.height() as u32);
     Ok(Rgba { width: w, height: h, pixels: Zeroizing::new(bitmap.as_rgba_bytes()) })
 }
@@ -202,4 +199,77 @@ pub fn page_text(bytes: &[u8], index: usize) -> Result<PageText, PdfError> {
         }
     }
     Ok(out)
+}
+
+/// One page as ivred analyses and shows it: rendered at a fixed resolution,
+/// with the text layer positioned on that image.
+pub struct PageScan {
+    pub image: Rgba,
+    pub text: Zeroizing<String>,
+    /// Byte offset in `text` and box of each character drawn on the page, in
+    /// pixels of `image` (page rotation applied). Whitespace and characters
+    /// PDFium generates (line breaks) have no box.
+    pub chars: Vec<(usize, PixelRect)>,
+    /// Glyphs without a Unicode mapping; OCR of the image covers them.
+    pub unmapped: usize,
+}
+
+pub fn page_count(bytes: &[u8]) -> Result<usize, PdfError> {
+    let pdfium = pdfium()?;
+    Ok(open(pdfium, bytes)?.pages().len() as usize)
+}
+
+fn render_config(page: &PdfPage, dpi: f32) -> PdfRenderConfig {
+    let scale = (dpi / 72.0).min(MAX_RENDER_SIDE / page.width().value.max(page.height().value).max(1.0));
+    let width = ((page.width().value * scale).round() as i32).max(1);
+    PdfRenderConfig::new().set_target_width(width).render_form_data(true)
+}
+
+fn scan_one(page: &PdfPage, dpi: f32) -> Result<PageScan, PdfError> {
+    let config = render_config(page, dpi);
+    let bitmap = page.render_with_config(&config).map_err(|e| PdfError::Invalid(e.to_string()))?;
+    let (w, h) = (bitmap.width() as u32, bitmap.height() as u32);
+    let image = Rgba { width: w, height: h, pixels: Zeroizing::new(bitmap.as_rgba_bytes()) };
+    drop(bitmap);
+    let mut scan = PageScan { image, text: Zeroizing::new(String::new()), chars: Vec::new(), unmapped: 0 };
+    let text = page.text().map_err(|e| PdfError::Invalid(e.to_string()))?;
+    for c in text.chars().iter() {
+        let ch = c.unicode_char().unwrap_or_else(|| {
+            scan.unmapped += 1;
+            char::REPLACEMENT_CHARACTER
+        });
+        let offset = scan.text.len();
+        scan.text.push(ch);
+        if c.is_generated().unwrap_or(false) || ch.is_whitespace() {
+            continue;
+        }
+        let Ok(r) = c.loose_bounds() else { continue };
+        // PDFium's own page-to-device transform: the same one used to render,
+        // so rotation, crop box and scale match the image exactly.
+        let (Ok(a), Ok(b)) =
+            (page.points_to_pixels(r.left(), r.bottom(), &config), page.points_to_pixels(r.right(), r.top(), &config))
+        else {
+            continue;
+        };
+        let rect = PixelRect::from_corners((a.0 as f32, a.1 as f32), (b.0 as f32, b.1 as f32));
+        scan.chars.push((offset, rect));
+    }
+    Ok(scan)
+}
+
+/// Opens the document once and scans its pages in order, calling `each`
+/// with the page index and result. Stops early when `each` returns false.
+pub fn scan_pages(
+    bytes: &[u8],
+    dpi: f32,
+    mut each: impl FnMut(usize, Result<PageScan, PdfError>) -> bool,
+) -> Result<(), PdfError> {
+    let pdfium = pdfium()?;
+    let doc = open(pdfium, bytes)?;
+    for (i, page) in doc.pages().iter().enumerate() {
+        if !each(i, scan_one(&page, dpi)) {
+            break;
+        }
+    }
+    Ok(())
 }

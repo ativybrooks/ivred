@@ -149,3 +149,45 @@ fn garbage_is_rejected() {
     let bytes = a4(&[]);
     assert!(matches!(pdf::page_text(&bytes, 5), Err(PdfError::Invalid(_))));
 }
+
+/// Character boxes are mapped onto the rendered image for every page
+/// rotation: each box covers dark (glyph) pixels, and the text runs along
+/// the rotated direction.
+#[test]
+fn text_boxes_land_on_the_rendered_glyphs_at_every_rotation() {
+    init();
+    for rotate in [0, 90, 180, 270] {
+        let bytes = build_pdf(&[Page { width: 595.0, height: 842.0, rotate, lines: &[(72.0, 700.0, IBAN_LINE)] }]);
+        let mut scans = Vec::new();
+        pdf::scan_pages(&bytes, 144.0, |_, s| {
+            scans.push(s.unwrap());
+            true
+        })
+        .unwrap();
+        let scan = &scans[0];
+        let img = &scan.image;
+        let (w, h) = if rotate % 180 == 0 { (1190, 1684) } else { (1684, 1190) };
+        assert!((img.width as i32 - w).abs() <= 1 && (img.height as i32 - h).abs() <= 1, "{rotate}");
+        assert_eq!(scan.chars.len(), IBAN_LINE.chars().filter(|c| !c.is_whitespace()).count());
+        for (offset, r) in &scan.chars {
+            assert!(r.x >= 0.0 && r.y >= 0.0 && r.right() <= img.width as f32 && r.bottom() <= img.height as f32);
+            let mut dark = 0;
+            for y in r.y as u32..r.bottom().ceil() as u32 {
+                for x in r.x as u32..r.right().ceil() as u32 {
+                    let i = ((y.min(img.height - 1) * img.width + x.min(img.width - 1)) * 4) as usize;
+                    dark += usize::from(img.pixels[i] < 128);
+                }
+            }
+            let ch = &scan.text[*offset..];
+            assert!(dark > 0 || ch.starts_with(['.', ',']), "rotate {rotate}: no ink under {ch:.1}");
+        }
+        let (first, last) = (scan.chars[0].1, scan.chars.last().unwrap().1);
+        let (dx, dy) = (last.x - first.x, last.y - first.y);
+        match rotate {
+            0 => assert!(dx > 500.0 && dy.abs() < 2.0),
+            90 => assert!(dy > 500.0 && dx.abs() < 2.0),
+            180 => assert!(dx < -500.0 && dy.abs() < 2.0),
+            _ => assert!(dy < -500.0 && dx.abs() < 2.0),
+        }
+    }
+}
