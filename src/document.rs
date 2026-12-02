@@ -1,9 +1,11 @@
-//! An open document (text or image) and the redaction state the user is editing.
+//! An open document (text, image or PDF) and the redaction state the user is editing.
 
 use crate::detect::{Confidence, Match, Registry, Source};
 use crate::ocr::{OcrError, OcrPage, OcrText, covers, same_spot};
+use crate::pdf::PageScan;
 use crate::raster::{PixelRect, Rgba};
 use crate::redact::redact_text;
+use std::ops::Range;
 use zeroize::Zeroizing;
 
 /// Pseudo rule id for areas that look like text but OCR could not read.
@@ -12,10 +14,14 @@ pub const UNREAD_RULE: &str = "unread";
 pub struct Item {
     pub m: Match,
     pub checked: bool,
-    /// Where the match is on the image (empty for text documents).
+    /// Where the match is on the image or page (empty for text documents).
     pub boxes: Vec<PixelRect>,
-    /// Which OCR reading `m.range` refers to (index into `OcrState::Done::texts`).
+    /// Which reading `m.range` refers to. Images: index into
+    /// `OcrState::Done::texts`. PDFs: 0 is the page's text layer, `i + 1` is
+    /// OCR reading `i`.
     pub text_idx: usize,
+    /// PDF page (0 for text and images).
+    pub page: usize,
 }
 
 pub enum OcrState {
@@ -39,9 +45,45 @@ pub struct ImageBody {
     pub manual: Vec<PixelRect>,
 }
 
+/// A PDF page's text layer, positioned in the page image's pixels.
+pub struct TextLayer {
+    pub text: Zeroizing<String>,
+    pub chars: Vec<(usize, PixelRect)>,
+    /// Glyphs without a Unicode mapping (only OCR can read them).
+    pub unmapped: usize,
+}
+
+pub enum PageState {
+    /// Not analysed yet.
+    Pending,
+    Done {
+        layer: TextLayer,
+        ocr: OcrState,
+    },
+    /// The page could not be read. It is reported, never treated as clean.
+    Failed(String),
+}
+
+pub struct PdfPage {
+    /// Size of the page image in pixels (at the analysis resolution), known
+    /// once the page has been rendered.
+    pub size: Option<(u32, u32)>,
+    pub state: PageState,
+    /// Boxes drawn by hand on this page.
+    pub manual: Vec<PixelRect>,
+}
+
+pub struct PdfBody {
+    pub bytes: Zeroizing<Vec<u8>>,
+    pub pages: Vec<PdfPage>,
+    /// Page shown in the preview.
+    pub current: usize,
+}
+
 pub enum Body {
     Text(Zeroizing<String>),
     Image(ImageBody),
+    Pdf(PdfBody),
 }
 
 pub struct Document {
@@ -69,24 +111,87 @@ impl Document {
         Self { name, body: Body::Image(body), items: Vec::new() }
     }
 
+    /// A PDF with `pages` pages waiting for analysis; feed each page to
+    /// [`Self::set_page_scan`].
+    pub fn from_pdf(name: String, bytes: Zeroizing<Vec<u8>>, pages: usize) -> Self {
+        let pages = (0..pages).map(|_| PdfPage { size: None, state: PageState::Pending, manual: Vec::new() }).collect();
+        Self { name, body: Body::Pdf(PdfBody { bytes, pages, current: 0 }), items: Vec::new() }
+    }
+
     pub fn text(&self) -> Option<&str> {
         match &self.body {
             Body::Text(t) => Some(t),
-            Body::Image(_) => None,
+            _ => None,
         }
     }
 
     pub fn image(&self) -> Option<&ImageBody> {
         match &self.body {
             Body::Image(b) => Some(b),
-            Body::Text(_) => None,
+            _ => None,
         }
     }
 
     pub fn image_mut(&mut self) -> Option<&mut ImageBody> {
         match &mut self.body {
             Body::Image(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    pub fn pdf(&self) -> Option<&PdfBody> {
+        match &self.body {
+            Body::Pdf(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    pub fn pdf_mut(&mut self) -> Option<&mut PdfBody> {
+        match &mut self.body {
+            Body::Pdf(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// Page shown in the preview (0 unless a PDF).
+    pub fn current_page(&self) -> usize {
+        self.pdf().map_or(0, |b| b.current)
+    }
+
+    /// Pixel size of what the preview shows: the image, or the current PDF
+    /// page once rendered.
+    pub fn canvas_size(&self) -> Option<(u32, u32)> {
+        match &self.body {
+            Body::Image(b) => Some((b.image.width, b.image.height)),
+            Body::Pdf(b) => b.pages.get(b.current).and_then(|p| p.size),
             Body::Text(_) => None,
+        }
+    }
+
+    /// Hand-drawn boxes on the image or on the current PDF page.
+    pub fn manual(&self) -> &[PixelRect] {
+        match &self.body {
+            Body::Image(b) => &b.manual,
+            Body::Pdf(b) => b.pages.get(b.current).map_or(&[], |p| &p.manual),
+            Body::Text(_) => &[],
+        }
+    }
+
+    pub fn manual_mut(&mut self) -> Option<&mut Vec<PixelRect>> {
+        match &mut self.body {
+            Body::Image(b) => Some(&mut b.manual),
+            Body::Pdf(b) => b.pages.get_mut(b.current).map(|p| &mut p.manual),
+            Body::Text(_) => None,
+        }
+    }
+
+    /// Text recognition or page analysis is still running: nothing may be
+    /// exported until it finishes.
+    pub fn analysing(&self) -> bool {
+        match &self.body {
+            Body::Image(b) => matches!(b.ocr, OcrState::Running),
+            Body::Pdf(b) => b.pages.iter().any(|p| matches!(p.state, PageState::Pending)),
+            Body::Text(_) => false,
         }
     }
 
@@ -97,81 +202,57 @@ impl Document {
         enabled: impl Fn(&str) -> bool,
     ) {
         if let Some(body) = self.image_mut() {
-            body.ocr = match result {
-                Ok(page) => {
-                    let mut texts = vec![OcrText::new(&page.lines)];
-                    texts.extend(page.passes.iter().map(|p| OcrText::new(p)));
-                    OcrState::Done { texts, unread: page.unread, language: page.language }
-                }
-                Err(e) => OcrState::Failed(e),
-            };
+            body.ocr = ocr_state(result);
         }
+        self.rescan(registry, enabled);
+    }
+
+    /// Stores one analysed PDF page (its scan and the OCR of its image) and
+    /// re-runs detection. The page image itself is not kept.
+    pub fn set_page_scan(
+        &mut self,
+        page: usize,
+        result: Result<(PageScan, Result<OcrPage, OcrError>), String>,
+        registry: &Registry,
+        enabled: impl Fn(&str) -> bool,
+    ) {
+        let Some(p) = self.pdf_mut().and_then(|b| b.pages.get_mut(page)) else { return };
+        p.state = match result {
+            Ok((scan, ocr)) => {
+                p.size = Some((scan.image.width, scan.image.height));
+                let layer = TextLayer { text: scan.text, chars: scan.chars, unmapped: scan.unmapped };
+                PageState::Done { layer, ocr: ocr_state(ocr) }
+            }
+            Err(e) => PageState::Failed(e),
+        };
         self.rescan(registry, enabled);
     }
 
     /// Re-runs detection. Low-confidence matches start unchecked. Manual
     /// boxes are kept.
     pub fn rescan(&mut self, registry: &Registry, enabled: impl Fn(&str) -> bool) {
-        let item = |m: Match, boxes, text_idx| Item { checked: m.confidence == Confidence::High, m, boxes, text_idx };
         self.items = match &self.body {
             Body::Text(t) => {
-                registry.scan(t, Source::Text, enabled).into_iter().map(|m| item(m, Vec::new(), 0)).collect()
+                registry.scan(t, Source::Text, enabled).into_iter().map(|m| new_item(m, Vec::new(), 0, 0)).collect()
             }
             Body::Image(ImageBody { ocr: OcrState::Done { texts, unread, .. }, .. }) => {
-                // Detection runs on every reading; the same value found by
-                // several passes is kept once (the best confidence wins).
-                let mut items: Vec<Item> = Vec::new();
-                for (ti, t) in texts.iter().enumerate() {
-                    for m in registry.scan(&t.text, Source::Ocr, &enabled) {
-                        let boxes = t.boxes_for(&m.range);
-                        if boxes.is_empty() {
-                            continue;
-                        }
-                        let new = item(m, boxes, ti);
-                        let overlaps = |old: &Item| {
-                            old.boxes.iter().any(|a| new.boxes.iter().any(|b| same_spot(a, b) || same_spot(b, a)))
-                        };
-                        let same_rule = items.iter().position(|o| o.m.rule_id == new.m.rule_id && overlaps(o));
-                        match same_rule {
-                            Some(i) if items[i].m.confidence < new.m.confidence => items[i] = new,
-                            Some(_) => {}
-                            // A low-confidence reading mostly covered by a confident
-                            // match of another rule is noise from a misread pass. (A
-                            // confident phone number inside a partial IBAN does not
-                            // hide the IBAN.)
-                            None if new.m.confidence == Confidence::Low
-                                && items.iter().any(|o| {
-                                    o.m.confidence == Confidence::High
-                                        && new.boxes.iter().all(|b| o.boxes.iter().any(|a| covers(a, b)))
-                                }) => {}
-                            None => items.push(new),
-                        }
+                ocr_items(Vec::new(), texts, unread, registry, &enabled, 0, 0, &[])
+            }
+            Body::Image(_) => Vec::new(),
+            Body::Pdf(b) => {
+                let mut items = Vec::new();
+                for (page, p) in b.pages.iter().enumerate() {
+                    if let PageState::Done { layer, ocr } = &p.state {
+                        items.extend(page_items(layer, ocr, registry, &enabled, page));
                     }
-                }
-                // Unread text is shown unchecked, with a warning: it may be
-                // an icon or a line, so the user decides.
-                for (i, r) in unread.iter().enumerate() {
-                    items.push(Item {
-                        m: Match {
-                            rule_id: UNREAD_RULE,
-                            kind: "Text-like area OCR could not read",
-                            range: 0..0,
-                            confidence: Confidence::Low,
-                            masked: format!("Area {} · {:.0}×{:.0} px at ({:.0}, {:.0})", i + 1, r.w, r.h, r.x, r.y),
-                        },
-                        checked: false,
-                        boxes: vec![*r],
-                        text_idx: 0,
-                    });
                 }
                 items
             }
-            Body::Image(_) => Vec::new(),
         };
     }
 
-    /// Matched text of an item: from the file for text documents, from the
-    /// OCR output for images.
+    /// Matched text of an item: from the file for text documents and PDF
+    /// text layers, from the OCR output otherwise.
     pub fn matched_str(&self, item: &Item) -> &str {
         match &self.body {
             Body::Text(t) => &t[item.m.range.clone()],
@@ -179,6 +260,13 @@ impl Document {
                 texts.get(item.text_idx).map_or("", |t| &t.text[item.m.range.clone()])
             }
             Body::Image(_) => "",
+            Body::Pdf(b) => match b.pages.get(item.page).map(|p| &p.state) {
+                Some(PageState::Done { layer, .. }) if item.text_idx == 0 => &layer.text[item.m.range.clone()],
+                Some(PageState::Done { ocr: OcrState::Done { texts, .. }, .. }) => {
+                    texts.get(item.text_idx - 1).map_or("", |t| &t.text[item.m.range.clone()])
+                }
+                _ => "",
+            },
         }
     }
 
@@ -189,15 +277,163 @@ impl Document {
         self.text().map(|t| redact_text(t, &ranges))
     }
 
-    /// Every box that will be burned in: checked detections plus manual boxes.
+    /// Every box that will be burned into the image: checked detections plus manual boxes.
     pub fn redaction_boxes(&self) -> Vec<PixelRect> {
+        self.redaction_boxes_on(0)
+    }
+
+    /// Every box that will be burned into `page` (0 for images).
+    pub fn redaction_boxes_on(&self, page: usize) -> Vec<PixelRect> {
         let mut boxes: Vec<PixelRect> =
-            self.items.iter().filter(|i| i.checked).flat_map(|i| i.boxes.iter().copied()).collect();
-        if let Some(body) = self.image() {
-            boxes.extend(body.manual.iter().copied());
+            self.items.iter().filter(|i| i.checked && i.page == page).flat_map(|i| i.boxes.iter().copied()).collect();
+        match &self.body {
+            Body::Image(b) => boxes.extend(b.manual.iter().copied()),
+            Body::Pdf(b) => boxes.extend(b.pages.get(page).into_iter().flat_map(|p| p.manual.iter().copied())),
+            Body::Text(_) => {}
         }
         boxes
     }
+}
+
+fn new_item(m: Match, boxes: Vec<PixelRect>, text_idx: usize, page: usize) -> Item {
+    Item { checked: m.confidence == Confidence::High, m, boxes, text_idx, page }
+}
+
+fn ocr_state(result: Result<OcrPage, OcrError>) -> OcrState {
+    match result {
+        Ok(page) => {
+            let mut texts = vec![OcrText::new(&page.lines)];
+            texts.extend(page.passes.iter().map(|p| OcrText::new(p)));
+            OcrState::Done { texts, unread: page.unread, language: page.language }
+        }
+        Err(e) => OcrState::Failed(e),
+    }
+}
+
+/// Detections on OCR readings, added to `items`, which may already hold exact
+/// matches from a PDF text layer (those are never replaced). The same value
+/// found by several passes is kept once (the best confidence wins). Unread
+/// areas mostly covered by `known` (text-layer characters) are dropped: that
+/// text was read from the file.
+#[allow(clippy::too_many_arguments)]
+fn ocr_items(
+    mut items: Vec<Item>,
+    texts: &[OcrText],
+    unread: &[PixelRect],
+    registry: &Registry,
+    enabled: &impl Fn(&str) -> bool,
+    page: usize,
+    idx_offset: usize,
+    known: &[PixelRect],
+) -> Vec<Item> {
+    let fixed = items.len();
+    for (ti, t) in texts.iter().enumerate() {
+        for m in registry.scan(&t.text, Source::Ocr, enabled) {
+            let boxes = t.boxes_for(&m.range);
+            if boxes.is_empty() {
+                continue;
+            }
+            let new = new_item(m, boxes, ti + idx_offset, page);
+            let overlaps =
+                |old: &Item| old.boxes.iter().any(|a| new.boxes.iter().any(|b| same_spot(a, b) || same_spot(b, a)));
+            let same_rule = items.iter().position(|o| o.m.rule_id == new.m.rule_id && overlaps(o));
+            match same_rule {
+                Some(i) if i >= fixed && items[i].m.confidence < new.m.confidence => items[i] = new,
+                Some(_) => {}
+                // A low-confidence reading mostly covered by a confident
+                // match of another rule is noise from a misread pass. (A
+                // confident phone number inside a partial IBAN does not hide
+                // the IBAN.)
+                None if new.m.confidence == Confidence::Low
+                    && items.iter().any(|o| {
+                        o.m.confidence == Confidence::High
+                            && new.boxes.iter().all(|b| o.boxes.iter().any(|a| covers(a, b)))
+                    }) => {}
+                None => items.push(new),
+            }
+        }
+    }
+    // Unread text is shown unchecked, with a warning: it may be an icon or a
+    // line, so the user decides.
+    let read_from_file = |r: &PixelRect| {
+        let area: f32 = known
+            .iter()
+            .map(|k| {
+                let w = (r.right().min(k.right()) - r.x.max(k.x)).max(0.0);
+                let h = (r.bottom().min(k.bottom()) - r.y.max(k.y)).max(0.0);
+                w * h
+            })
+            .sum();
+        area > 0.5 * r.w * r.h
+    };
+    for (i, r) in unread.iter().filter(|r| !read_from_file(r)).enumerate() {
+        items.push(Item {
+            m: Match {
+                rule_id: UNREAD_RULE,
+                kind: "Text-like area OCR could not read",
+                range: 0..0,
+                confidence: Confidence::Low,
+                masked: format!("Area {} · {:.0}×{:.0} px at ({:.0}, {:.0})", i + 1, r.w, r.h, r.x, r.y),
+            },
+            checked: false,
+            boxes: vec![*r],
+            text_idx: 0,
+            page,
+        });
+    }
+    items
+}
+
+/// Detections on one analysed PDF page: exact matches on the text layer
+/// first, then whatever OCR of the page image adds (scanned pages, pictures,
+/// form fields, glyphs without a Unicode mapping).
+fn page_items(
+    layer: &TextLayer,
+    ocr: &OcrState,
+    registry: &Registry,
+    enabled: &impl Fn(&str) -> bool,
+    page: usize,
+) -> Vec<Item> {
+    let items: Vec<Item> = registry
+        .scan(&layer.text, Source::Text, enabled)
+        .into_iter()
+        .filter_map(|m| {
+            let boxes = layer_boxes(&layer.chars, &m.range);
+            (!boxes.is_empty()).then(|| new_item(m, boxes, 0, page))
+        })
+        .collect();
+    match ocr {
+        OcrState::Done { texts, unread, .. } => {
+            let known: Vec<PixelRect> = layer.chars.iter().map(|(_, r)| *r).collect();
+            ocr_items(items, texts, unread, registry, enabled, page, 1, &known)
+        }
+        _ => items,
+    }
+}
+
+/// Boxes for a text-layer match: the union of its characters' boxes, split
+/// where the text continues on another line or jumps (columns). Works for
+/// rotated text too: characters join along whichever direction they run.
+pub fn layer_boxes(chars: &[(usize, PixelRect)], range: &Range<usize>) -> Vec<PixelRect> {
+    let mut out: Vec<PixelRect> = Vec::new();
+    let mut prev: Option<PixelRect> = None;
+    for (_, r) in chars.iter().filter(|(o, _)| range.contains(o)) {
+        let joins = prev.is_some_and(|p| {
+            let gap_x = (p.x.max(r.x) - p.right().min(r.right())).max(0.0);
+            let gap_y = (p.y.max(r.y) - p.bottom().min(r.bottom())).max(0.0);
+            let size = p.w.max(p.h).max(r.w.max(r.h));
+            // Same line: the boxes overlap across the reading direction and
+            // the gap along it is at most about a word space.
+            (p.y < r.bottom() && r.y < p.bottom() && gap_x <= 1.5 * size)
+                || (p.x < r.right() && r.x < p.right() && gap_y <= 1.5 * size)
+        });
+        match out.last_mut() {
+            Some(last) if joins => *last = last.union(r),
+            _ => out.push(*r),
+        }
+        prev = Some(*r);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -239,5 +475,94 @@ mod tests {
 
         doc.image_mut().unwrap().manual.push(PixelRect::new(1.0, 1.0, 5.0, 5.0));
         assert_eq!(doc.redaction_boxes().len(), 2);
+    }
+
+    /// Characters 10 px wide on a 12 px line, laid out left to right
+    /// (`dir` 0) or top to bottom (`dir` 1, a page rotated by 90 degrees).
+    fn layer(text: &str, dir: u8) -> Vec<(usize, PixelRect)> {
+        let mut out = Vec::new();
+        let (mut line, mut col) = (0.0, 0.0);
+        for (o, c) in text.char_indices() {
+            match c {
+                '\n' => (line, col) = (line + 20.0, 0.0),
+                ' ' => col += 1.0,
+                _ => {
+                    let (a, b) = (col * 10.0, line);
+                    out.push((
+                        o,
+                        if dir == 0 { PixelRect::new(a, b, 10.0, 12.0) } else { PixelRect::new(b, a, 12.0, 10.0) },
+                    ));
+                    col += 1.0;
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn layer_boxes_join_words_and_split_lines() {
+        let text = "pay to ab cd\nef now";
+        for dir in [0, 1] {
+            let chars = layer(text, dir);
+            let start = text.find("ab").unwrap();
+            let boxes = layer_boxes(&chars, &(start..text.find(" now").unwrap()));
+            assert_eq!(boxes.len(), 2, "dir {dir}: {boxes:?}");
+            let (long, short) = if dir == 0 { (boxes[0].w, boxes[0].h) } else { (boxes[0].h, boxes[0].w) };
+            assert_eq!((long, short), (50.0, 12.0), "dir {dir}: 'ab cd' is one box");
+        }
+    }
+
+    fn scan(text: &str, chars: Vec<(usize, PixelRect)>) -> PageScan {
+        let image = Rgba { width: 600, height: 200, pixels: Zeroizing::new(vec![255; 600 * 200 * 4]) };
+        PageScan { image, text: Zeroizing::new(text.into()), chars, unmapped: 0 }
+    }
+
+    #[test]
+    fn pdf_pages_combine_text_layer_and_ocr() {
+        let registry = Registry::with_default_rules();
+        let mut doc = Document::from_pdf("x.pdf".into(), Zeroizing::new(Vec::new()), 2);
+        assert!(doc.analysing());
+
+        // Page 0: the e-mail is in the text layer and OCR reads it too; a
+        // second e-mail is only in a picture (OCR only); one unread area is
+        // over text-layer characters, another is not.
+        let text = "mail ma@example.com";
+        let chars = layer(text, 0);
+        let ocr = OcrPage {
+            language: "en-US".into(),
+            passes: Vec::new(),
+            unread: vec![PixelRect::new(50.0, 0.0, 100.0, 12.0), PixelRect::new(0.0, 150.0, 80.0, 12.0)],
+            lines: vec![
+                vec![word("mail", 0.0), word("ma@example.com", 50.0)],
+                vec![OcrWord {
+                    text: Zeroizing::new("pic@example.org".into()),
+                    rect: PixelRect::new(300.0, 100.0, 120.0, 12.0),
+                }],
+            ],
+        };
+        doc.set_page_scan(0, Ok((scan(text, chars), Ok(ocr))), &registry, |_| true);
+        assert!(doc.analysing(), "page 1 is still pending");
+        doc.set_page_scan(1, Err("broken page".into()), &registry, |_| true);
+        assert!(!doc.analysing());
+
+        let emails: Vec<&Item> = doc.items.iter().filter(|i| i.m.rule_id == "email").collect();
+        assert_eq!(emails.len(), 2, "same e-mail from layer and OCR is kept once");
+        assert_eq!(emails[0].text_idx, 0, "text-layer match wins");
+        assert_eq!(emails[0].boxes, [PixelRect::new(50.0, 0.0, 140.0, 12.0)]);
+        assert_eq!(doc.matched_str(emails[0]), "ma@example.com");
+        assert_eq!(emails[1].text_idx, 1);
+        assert_eq!(doc.matched_str(emails[1]), "pic@example.org");
+        let unread: Vec<&Item> = doc.items.iter().filter(|i| i.m.rule_id == UNREAD_RULE).collect();
+        assert_eq!(unread.len(), 1, "the area over text-layer characters was read from the file");
+        assert_eq!(unread[0].boxes[0].y, 150.0);
+
+        assert!(doc.items.iter().all(|i| i.page == 0));
+        assert_eq!(doc.redaction_boxes_on(0).len(), 2);
+        assert!(doc.redaction_boxes_on(1).is_empty());
+        doc.pdf_mut().unwrap().current = 1;
+        doc.manual_mut().unwrap().push(PixelRect::new(1.0, 1.0, 5.0, 5.0));
+        assert_eq!(doc.redaction_boxes_on(1).len(), 1);
+        assert_eq!(doc.redaction_boxes_on(0).len(), 2, "manual boxes stay on their page");
+        assert!(matches!(doc.pdf().unwrap().pages[1].state, PageState::Failed(_)));
     }
 }
