@@ -1,7 +1,8 @@
 name: Release
 
-# Push a version tag (e.g. v1.0.0) matching Cargo.toml's version to build
-# the Windows executable and publish it with its SHA-256 checksum.
+# Push a version tag (e.g. v2.0.0) matching Cargo.toml's version to build
+# the Windows zip (ivred.exe + the pinned pdfium.dll + licences) and publish
+# it with its SHA-256 checksum.
 on:
   push:
     tags: ["v*"]
@@ -29,6 +30,10 @@ jobs:
             throw "Tag ${{ github.ref_name }} does not match Cargo.toml version $version"
           }
 
+      - name: Fetch PDFium (pinned, SHA-256 checked)
+        shell: pwsh
+        run: ./tools/fetch_pdfium.ps1
+
       - name: Test
         run: cargo test --locked --release
 
@@ -37,19 +42,26 @@ jobs:
         # the debug-only capture switch.
         run: cargo build --locked --release
 
-      - name: Package with checksum
+      - name: Package zip with checksum
+        # ivred.exe loads pdfium.dll only from its own folder and only if its
+        # SHA-256 matches the pinned build, so both ship together.
         shell: pwsh
         run: |
-          $name = "ivred-${{ github.ref_name }}-windows-x64.exe"
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/ivred.exe "dist/$name"
-          $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $name" | Out-File -Encoding ascii -NoNewline "dist/$name.sha256"
-          Get-Content "dist/$name.sha256"
+          $name = "ivred-${{ github.ref_name }}-windows-x64"
+          $stage = "dist/$name"
+          New-Item -ItemType Directory -Force "$stage/licenses/pdfium" | Out-Null
+          Copy-Item target/release/ivred.exe, vendor/pdfium/bin/pdfium.dll $stage
+          Copy-Item LICENSE "$stage/LICENSE.txt"
+          Copy-Item vendor/pdfium/licenses/* "$stage/licenses/pdfium/"
+          Copy-Item vendor/pdfium/LICENSE "$stage/licenses/pdfium-binaries.txt"
+          Compress-Archive -Path $stage -DestinationPath "dist/$name.zip"
+          $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Out-File -Encoding ascii -NoNewline "dist/$name.zip.sha256"
+          Get-Content "dist/$name.zip.sha256"
 
       - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: |
-            dist/*.exe
+            dist/*.zip
             dist/*.sha256
           generate_release_notes: true
