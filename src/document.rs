@@ -278,20 +278,69 @@ impl Document {
     }
 
     /// Every box that will be burned into the image: checked detections plus manual boxes.
-    pub fn redaction_boxes(&self) -> Vec<PixelRect> {
-        self.redaction_boxes_on(0)
+    pub fn redaction_boxes(&self, hide_length: bool) -> Vec<PixelRect> {
+        self.redaction_boxes_on(0, hide_length)
     }
 
-    /// Every box that will be burned into `page` (0 for images).
-    pub fn redaction_boxes_on(&self, page: usize) -> Vec<PixelRect> {
-        let mut boxes: Vec<PixelRect> =
-            self.items.iter().filter(|i| i.checked && i.page == page).flat_map(|i| i.boxes.iter().copied()).collect();
+    /// Every box that will be burned into `page` (0 for images), widened
+    /// when `hide_length` is on (see [`Document::burned_box`]).
+    pub fn redaction_boxes_on(&self, page: usize, hide_length: bool) -> Vec<PixelRect> {
+        let ctx = self.length_context(page, hide_length);
+        let mut boxes: Vec<PixelRect> = self
+            .items
+            .iter()
+            .filter(|i| i.checked && i.page == page)
+            .flat_map(|i| i.boxes.iter().map(|b| burned_box(i, *b, ctx.as_ref())))
+            .collect();
         match &self.body {
             Body::Image(b) => boxes.extend(b.manual.iter().copied()),
             Body::Pdf(b) => boxes.extend(b.pages.get(page).into_iter().flat_map(|p| p.manual.iter().copied())),
             Body::Text(_) => {}
         }
         boxes
+    }
+}
+
+/// What Hide length needs to know about a page: its known text and width.
+pub struct LengthContext {
+    text: Vec<PixelRect>,
+    width: f32,
+}
+
+impl Document {
+    /// `None` when `hide_length` is off or the page isn't analysed.
+    pub fn length_context(&self, page: usize, hide_length: bool) -> Option<LengthContext> {
+        if !hide_length {
+            return None;
+        }
+        let words = |ocr: &OcrState| -> Vec<PixelRect> {
+            match ocr {
+                // The merged reading: every word once.
+                OcrState::Done { texts, .. } => texts.first().map(|t| t.word_rects().collect()).unwrap_or_default(),
+                _ => Vec::new(),
+            }
+        };
+        match &self.body {
+            Body::Image(b) => Some(LengthContext { text: words(&b.ocr), width: b.image.width as f32 }),
+            Body::Pdf(b) => {
+                let p = b.pages.get(page)?;
+                let PageState::Done { layer, ocr } = &p.state else { return None };
+                let mut text = words(ocr);
+                text.extend(layer.chars.iter().map(|(_, r)| *r));
+                Some(LengthContext { text, width: p.size?.0 as f32 })
+            }
+            Body::Text(_) => None,
+        }
+    }
+}
+
+/// The box burned for `b`, one of `item`'s boxes: widened by Hide length
+/// when `ctx` is given. Unread areas aren't text of a known length and are
+/// kept as they are; hand-drawn boxes never come through here.
+pub fn burned_box(item: &Item, b: PixelRect, ctx: Option<&LengthContext>) -> PixelRect {
+    match ctx {
+        Some(c) if item.m.rule_id != UNREAD_RULE => crate::hide_length::widen(b, &c.text, c.width),
+        _ => b,
     }
 }
 
@@ -475,12 +524,12 @@ mod tests {
         let card = doc.items.iter().find(|i| i.m.rule_id == "card").unwrap();
         assert_eq!(card.m.confidence, Confidence::Low);
         assert!(!card.checked);
-        assert_eq!(doc.redaction_boxes().len(), 1);
+        assert_eq!(doc.redaction_boxes(false).len(), 1);
         let unread = doc.items.iter().find(|i| i.m.rule_id == UNREAD_RULE).unwrap();
         assert!(!unread.checked, "unread areas start unchecked");
 
         doc.image_mut().unwrap().manual.push(PixelRect::new(1.0, 1.0, 5.0, 5.0));
-        assert_eq!(doc.redaction_boxes().len(), 2);
+        assert_eq!(doc.redaction_boxes(false).len(), 2);
     }
 
     /// Characters 10 px wide on a 12 px line, laid out left to right
@@ -516,6 +565,50 @@ mod tests {
             let (long, short) = if dir == 0 { (boxes[0].w, boxes[0].h) } else { (boxes[0].h, boxes[0].w) };
             assert_eq!((long, short), (50.0, 12.0), "dir {dir}: 'ab cd' is one box");
         }
+    }
+
+    #[test]
+    fn hide_length_widens_detected_boxes_only() {
+        let img = Rgba { width: 400, height: 70, pixels: Zeroizing::new(vec![0; 400 * 70 * 4]) };
+        let mut doc = Document::from_image("x.png".into(), img, Vec::new());
+        let w = |t: &str, x: f32, y: f32| OcrWord {
+            text: Zeroizing::new(t.into()),
+            rect: PixelRect::new(x, y, 8.0 * t.len() as f32, 10.0),
+        };
+        let page = OcrPage {
+            language: "en-US".into(),
+            passes: Vec::new(),
+            unread: vec![PixelRect::new(0.0, 50.0, 100.0, 12.0)],
+            lines: vec![
+                vec![w("mail", 0.0, 0.0), w("ma@example.com", 40.0, 0.0), w("ok", 300.0, 0.0)],
+                vec![w("mail", 0.0, 20.0), w("zz@example.org", 40.0, 20.0)],
+            ],
+        };
+        doc.set_ocr_result(Ok(page), &Registry::with_default_rules(), |_| true);
+        doc.items.iter_mut().for_each(|i| i.checked = true);
+        doc.image_mut().unwrap().manual.push(PixelRect::new(5.0, 60.0, 7.0, 5.0));
+
+        let plain = doc.redaction_boxes(false);
+        let hidden = doc.redaction_boxes(true);
+        assert_eq!(plain.len(), hidden.len());
+        let find = |boxes: &[PixelRect], y: f32| *boxes.iter().find(|b| b.y == y).unwrap();
+        // Followed by "ok": 112 px rounded up to a step of 2 x 10 px.
+        assert_eq!(find(&plain, 0.0).w, 112.0);
+        assert_eq!(find(&hidden, 0.0).w, 120.0);
+        // Ends its line: reaches the right edge of the text ("ok" ends at 316).
+        assert_eq!(find(&hidden, 20.0).right(), 316.0);
+        // The unread area and the hand-drawn box are unchanged.
+        assert_eq!(find(&hidden, 50.0), find(&plain, 50.0));
+        assert_eq!(find(&hidden, 60.0), PixelRect::new(5.0, 60.0, 7.0, 5.0));
+
+        // PDFs: the text layer's characters count as text too.
+        let mut pdf = Document::from_pdf("x.pdf".into(), Zeroizing::new(Vec::new()), 1);
+        let text = "mail ma@example.com";
+        let none = OcrPage { language: String::new(), lines: Vec::new(), passes: Vec::new(), unread: Vec::new() };
+        pdf.set_page_scan(0, Ok((scan(text, layer(text, 0)), Ok(none))), &Registry::with_default_rules(), |_| true);
+        let b = pdf.redaction_boxes_on(0, true);
+        assert_eq!(pdf.redaction_boxes_on(0, false)[0].w, 140.0);
+        assert_eq!(b[0].w, 144.0, "a whole number of 24 px steps");
     }
 
     fn scan(text: &str, chars: Vec<(usize, PixelRect)>) -> PageScan {
@@ -571,12 +664,12 @@ mod tests {
         assert_eq!(unread[0].boxes[0].y, 150.0);
 
         assert!(doc.items.iter().all(|i| i.page == 0));
-        assert_eq!(doc.redaction_boxes_on(0).len(), 2);
-        assert!(doc.redaction_boxes_on(1).is_empty());
+        assert_eq!(doc.redaction_boxes_on(0, false).len(), 2);
+        assert!(doc.redaction_boxes_on(1, false).is_empty());
         doc.pdf_mut().unwrap().current = 1;
         doc.manual_mut().unwrap().push(PixelRect::new(1.0, 1.0, 5.0, 5.0));
-        assert_eq!(doc.redaction_boxes_on(1).len(), 1);
-        assert_eq!(doc.redaction_boxes_on(0).len(), 2, "manual boxes stay on their page");
+        assert_eq!(doc.redaction_boxes_on(1, false).len(), 1);
+        assert_eq!(doc.redaction_boxes_on(0, false).len(), 2, "manual boxes stay on their page");
         assert!(matches!(doc.pdf().unwrap().pages[1].state, PageState::Failed(_)));
     }
 }

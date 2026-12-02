@@ -436,6 +436,11 @@ pub struct OcrText {
 }
 
 impl OcrText {
+    /// Every word's box.
+    pub fn word_rects(&self) -> impl Iterator<Item = PixelRect> + '_ {
+        self.spans.iter().map(|s| s.rect)
+    }
+
     pub fn new(lines: &[Vec<OcrWord>]) -> Self {
         // Lines on the same visual row (form/table cells: "pwd:" | "value")
         // become one text line, left to right, so label-based rules see the

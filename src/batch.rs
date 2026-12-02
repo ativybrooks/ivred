@@ -105,7 +105,7 @@ fn process(path: &Path, out_dir: &Path, registry: &Registry) -> FileReport {
                 }
                 let format = Format::from_name(&file).unwrap_or(Format::Png);
                 let img = doc.image().expect("image document");
-                let burned = export::burn_boxes(&img.image, &doc.redaction_boxes(), PADDING);
+                let burned = export::burn_boxes(&img.image, &doc.redaction_boxes(false), PADDING);
                 let encoded = export::encode_image(&burned, format)?;
                 std::fs::write(out_dir.join(export::suggested_name(&file, format)), &*encoded)
                     .map_err(|e| e.to_string())?;

@@ -9,7 +9,7 @@ use eframe::egui::{
 };
 use ivred::analyse::{self, PageResult};
 use ivred::detect::{Confidence, Registry};
-use ivred::document::{Document, OcrState, PageState, UNREAD_RULE};
+use ivred::document::{Document, Item, OcrState, PageState, UNREAD_RULE, burned_box};
 use ivred::export::{self, Format};
 use ivred::metadata;
 use ivred::ocr::{OcrError, OcrPage};
@@ -63,6 +63,8 @@ pub struct IvredApp {
     enabled: HashMap<&'static str, bool>,
     /// Extra pixels around every image box so no letter edge shows.
     padding: f32,
+    /// Widen boxes so their width doesn't reveal the hidden text's length.
+    hide_length: bool,
     doc: Option<Document>,
     /// Incremented per opened document, so a late OCR result for a
     /// previous document is ignored.
@@ -111,6 +113,7 @@ impl IvredApp {
             registry,
             enabled,
             padding: 3.0,
+            hide_length: false,
             doc: None,
             doc_gen: 0,
             ocr_rx: None,
@@ -326,7 +329,7 @@ impl IvredApp {
 
     /// The image with every checked box burned in.
     fn burned_image(&self, doc: &Document) -> Option<Rgba> {
-        doc.image().map(|b| export::burn_boxes(&b.image, &doc.redaction_boxes(), self.padding))
+        doc.image().map(|b| export::burn_boxes(&b.image, &doc.redaction_boxes(self.hide_length), self.padding))
     }
 
     /// Reminder appended to confirmations when unread areas were left visible.
@@ -894,8 +897,17 @@ impl IvredApp {
     }
 
     fn image_preview(&mut self, ui: &mut egui::Ui) {
-        let Self { doc: Some(doc), texture: Some(texture), zoom, fit_pending, padding, drag_from, scroll_to, .. } =
-            self
+        let Self {
+            doc: Some(doc),
+            texture: Some(texture),
+            zoom,
+            fit_pending,
+            padding,
+            hide_length,
+            drag_from,
+            scroll_to,
+            ..
+        } = self
         else {
             return;
         };
@@ -908,6 +920,9 @@ impl IvredApp {
         }
         let zoom = *zoom;
         let pad = *padding;
+        let length = doc.length_context(page, *hide_length);
+        // Checked boxes are shown exactly as they will be burned.
+        let shown = |item: &Item, b: &PixelRect| if item.checked { burned_box(item, *b, length.as_ref()) } else { *b };
 
         let no_drag_scroll = ScrollSource { drag: DragScroll::Never, ..Default::default() };
         ScrollArea::both().auto_shrink(false).scroll_source(no_drag_scroll).show(ui, |ui| {
@@ -931,7 +946,8 @@ impl IvredApp {
                 ui.scroll_to_rect(burn_rect(&target), Some(Align::Center));
             }
             for item in doc.items.iter().filter(|i| i.page == page) {
-                for b in &item.boxes {
+                for b in item.boxes.iter().map(|b| shown(item, b)) {
+                    let b = &b;
                     if item.checked {
                         painter.rect_filled(burn_rect(b), 0.0, Color32::BLACK);
                     } else {
@@ -989,9 +1005,10 @@ impl IvredApp {
                 let manual_hit = doc.manual().iter().rposition(&hit);
                 if let (Some(i), Some(manual)) = (manual_hit, doc.manual_mut()) {
                     manual.remove(i);
-                } else if let Some(item) = doc.items.iter_mut().find(|it| it.page == page && it.boxes.iter().any(&hit))
+                } else if let Some(i) =
+                    doc.items.iter().position(|it| it.page == page && it.boxes.iter().any(|b| hit(&shown(it, b))))
                 {
-                    item.checked = !item.checked;
+                    doc.items[i].checked = !doc.items[i].checked;
                 }
             }
             resp.on_hover_cursor(CursorIcon::Crosshair);
@@ -1083,8 +1100,11 @@ impl IvredApp {
                 rescan |= ui.checkbox(on, rule.label()).changed();
             }
             ui.separator();
-            ui.strong("Image boxes");
+            ui.strong("Boxes");
             ui.add(egui::Slider::new(&mut self.padding, 0.0..=20.0).step_by(1.0).text("padding (px)"));
+            ui.checkbox(&mut self.hide_length, "Hide length").on_hover_text(
+                "Widen each box to a fixed step (about four characters), or to the end of the line when                  nothing follows it, so the box width doesn't reveal how long the hidden text is. Boxes may                  then cover some neighbouring text.",
+            );
             ui.separator();
             ui.strong("Privacy");
             if ui.checkbox(&mut self.capture_on, "Hide this window from screenshots and screen sharing").changed() {

@@ -10,6 +10,7 @@ pub mod batch;
 pub mod detect;
 pub mod document;
 pub mod export;
+pub mod hide_length;
 pub mod mask;
 pub mod metadata;
 pub mod ocr;
