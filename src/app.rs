@@ -1,0 +1,911 @@
+//! The egui application: toolbar, preview and Detected panel.
+
+use eframe::egui::{
+    self, Align, Checkbox, Color32, CursorIcon, FontId, Key, Layout, Modifiers, Pos2, Rect, RichText, ScrollArea,
+    Sense, Stroke, StrokeKind, TextFormat, TextureHandle, TextureOptions, Vec2,
+    collapsing_header::CollapsingState,
+    containers::scroll_area::{DragScroll, ScrollSource},
+    text::LayoutJob,
+};
+use ivred::detect::{Confidence, Registry};
+use ivred::document::{Document, OcrState, UNREAD_RULE};
+use ivred::export::{self, Format};
+use ivred::metadata;
+use ivred::ocr::{OcrError, OcrPage};
+use ivred::platform::{self, CaptureProtection, FileFilter, WindowId};
+use ivred::raster::{self, PixelRect, Rgba};
+use ivred::redact::BLOCK;
+use ivred::text_io::{self, FileKind};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use zeroize::Zeroize;
+
+const FILTERS: &[FileFilter] = &[
+    FileFilter {
+        name: "Supported files",
+        extensions: &["txt", "md", "csv", "json", "log", "png", "jpg", "jpeg", "webp", "bmp"],
+    },
+    FileFilter { name: "Text files", extensions: &["txt", "md", "csv", "json", "log"] },
+    FileFilter { name: "Images", extensions: &["png", "jpg", "jpeg", "webp", "bmp"] },
+];
+
+const PAPER: Color32 = Color32::from_gray(248);
+const PAPER_TEXT: Color32 = Color32::from_gray(25);
+const HIGHLIGHT: Color32 = Color32::from_rgb(255, 214, 102);
+const HIGHLIGHT_LOW: Color32 = Color32::from_rgb(255, 160, 90);
+const LOW_TEXT: Color32 = Color32::from_rgb(230, 140, 60);
+const ERROR_TEXT: Color32 = Color32::from_rgb(230, 80, 80);
+const OK_TEXT: Color32 = Color32::from_rgb(110, 200, 120);
+const DRAW_OUTLINE: Color32 = Color32::from_rgb(220, 40, 40);
+/// Outline for text-like areas OCR could not read.
+const UNREAD: Color32 = Color32::from_rgb(200, 60, 200);
+
+type OcrMessage = (u64, Result<OcrPage, OcrError>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Output {
+    Export,
+    Copy,
+}
+
+pub struct IvredApp {
+    hwnd: WindowId,
+    /// Export/Copy waiting for the user's answer about unread areas.
+    confirm_unread: Option<Output>,
+    registry: Registry,
+    /// Rule on/off switches. Kept in memory only, like every setting.
+    enabled: HashMap<&'static str, bool>,
+    /// Extra pixels around every image box so no letter edge shows.
+    padding: f32,
+    doc: Option<Document>,
+    /// Incremented per opened document, so a late OCR result for a
+    /// previous document is ignored.
+    doc_gen: u64,
+    ocr_rx: Option<mpsc::Receiver<OcrMessage>>,
+    error: Option<String>,
+    /// Confirmation of the last export/copy, shown in the status bar.
+    info: Option<String>,
+    /// Where the open document came from (None when pasted). Used for the
+    /// export folder and to refuse overwriting the original.
+    source: Option<PathBuf>,
+    /// Anti-capture switch and what the OS actually granted.
+    capture_on: bool,
+    capture: CaptureProtection,
+    zoom: f32,
+    fit_pending: bool,
+    show_settings: bool,
+    /// Cached text preview, rebuilt when the redaction state changes.
+    preview: Option<LayoutJob>,
+    texture: Option<TextureHandle>,
+    /// Image-space start point of a box being drawn.
+    drag_from: Option<(f32, f32)>,
+}
+
+impl IvredApp {
+    pub fn new(hwnd: WindowId) -> Self {
+        let registry = Registry::with_default_rules();
+        let enabled = registry.rules().iter().map(|r| (r.id(), true)).collect();
+        // Development only: lets the README screenshots be taken. The check
+        // is not compiled into release builds, which always start protected.
+        #[cfg(debug_assertions)]
+        let capture_on = std::env::var_os("IVRED_DEV_ALLOW_CAPTURE").is_none();
+        #[cfg(not(debug_assertions))]
+        let capture_on = true;
+        let capture = platform::set_capture_protection(hwnd, capture_on);
+        Self {
+            hwnd,
+            confirm_unread: None,
+            registry,
+            enabled,
+            padding: 3.0,
+            doc: None,
+            doc_gen: 0,
+            ocr_rx: None,
+            error: None,
+            info: None,
+            source: None,
+            capture_on,
+            capture,
+            zoom: 1.0,
+            fit_pending: false,
+            show_settings: false,
+            preview: None,
+            texture: None,
+            drag_from: None,
+        }
+    }
+
+    fn is_enabled(&self) -> impl Fn(&str) -> bool + '_ {
+        |id| self.enabled.get(id).copied().unwrap_or(true)
+    }
+
+    fn close_doc(&mut self) {
+        self.invalidate_preview();
+        self.texture = None;
+        self.doc = None; // Zeroizing buffers are wiped on drop.
+        self.source = None;
+        self.info = None;
+        self.ocr_rx = None;
+        self.drag_from = None;
+        self.doc_gen += 1;
+    }
+
+    fn set_text_doc(&mut self, name: String, text: zeroize::Zeroizing<String>) {
+        self.close_doc();
+        self.doc = Some(Document::from_text(name, text, &self.registry, self.is_enabled()));
+        self.zoom = 1.0;
+        self.error = None;
+    }
+
+    fn set_image_doc(&mut self, ctx: &egui::Context, name: String, bytes: &[u8]) {
+        let image = match raster::decode_image(bytes) {
+            Ok(img) => img,
+            Err(e) => {
+                self.error = Some(e);
+                return;
+            }
+        };
+        self.close_doc();
+        self.texture = Some(upload_texture(ctx, &image));
+
+        // OCR runs on a worker thread so the window stays responsive.
+        let (tx, rx) = mpsc::channel();
+        let (gen_, ocr_input, repaint) = (self.doc_gen, image.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let result = platform::ocr(&ocr_input);
+            drop(ocr_input);
+            let _ = tx.send((gen_, result));
+            repaint.request_repaint();
+        });
+        self.ocr_rx = Some(rx);
+
+        self.doc = Some(Document::from_image(name, image, metadata::list(bytes)));
+        self.fit_pending = true;
+        self.error = None;
+    }
+
+    fn poll_ocr(&mut self) {
+        let Some(rx) = &self.ocr_rx else { return };
+        let Ok((gen_, result)) = rx.try_recv() else { return };
+        self.ocr_rx = None;
+        if gen_ != self.doc_gen {
+            return;
+        }
+        if let Some(mut doc) = self.doc.take() {
+            doc.set_ocr_result(result, &self.registry, self.is_enabled());
+            self.doc = Some(doc);
+        }
+    }
+
+    fn invalidate_preview(&mut self) {
+        if let Some(mut job) = self.preview.take() {
+            job.text.zeroize();
+        }
+    }
+
+    pub fn open_path(&mut self, ctx: &egui::Context, path: &Path) {
+        let name = path.file_name().map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
+        match text_io::kind_of(path) {
+            Some(FileKind::Text) => {
+                match text_io::read_file(path, text_io::MAX_TEXT_BYTES).and_then(|b| text_io::decode_text(&b)) {
+                    Ok(text) => self.set_text_doc(name, text),
+                    Err(e) => self.error = Some(e),
+                }
+            }
+            Some(FileKind::Image) => match text_io::read_file(path, raster::MAX_IMAGE_BYTES) {
+                Ok(bytes) => self.set_image_doc(ctx, name, &bytes),
+                Err(e) => self.error = Some(e),
+            },
+            None => self.error = Some(format!("Unsupported file type: {name}")),
+        }
+        if self.error.is_none() {
+            self.source = Some(path.to_path_buf());
+        }
+    }
+
+    /// Export/Copy wait for OCR: until it finishes nothing is detected yet.
+    fn output_ready(&self) -> Result<(), &'static str> {
+        match &self.doc {
+            None => Err("Open a file or paste something first"),
+            Some(d) if d.image().is_some_and(|b| matches!(b.ocr, OcrState::Running)) => {
+                Err("Waiting for text recognition to finish")
+            }
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// The image with every checked box burned in.
+    fn burned_image(&self, doc: &Document) -> Option<Rgba> {
+        doc.image().map(|b| export::burn_boxes(&b.image, &doc.redaction_boxes(), self.padding))
+    }
+
+    /// Reminder appended to confirmations when unread areas were left visible.
+    fn unread_note(doc: &Document) -> String {
+        let n = doc.items.iter().filter(|i| i.m.rule_id == UNREAD_RULE && !i.checked).count();
+        if n == 0 { String::new() } else { format!(" ({n} unread area(s) left visible)") }
+    }
+
+    fn unchecked_unread(&self) -> usize {
+        self.doc.as_ref().map_or(0, |d| d.items.iter().filter(|i| i.m.rule_id == UNREAD_RULE && !i.checked).count())
+    }
+
+    /// Export or Copy, asking first when unread areas would stay visible.
+    fn request(&mut self, what: Output) {
+        if self.output_ready().is_err() {
+            return;
+        }
+        if self.unchecked_unread() > 0 {
+            self.confirm_unread = Some(what);
+            return;
+        }
+        self.run(what);
+    }
+
+    fn run(&mut self, what: Output) {
+        match what {
+            Output::Export => self.export(),
+            Output::Copy => self.copy(),
+        }
+    }
+
+    fn unread_dialog(&mut self, ctx: &egui::Context) {
+        let Some(what) = self.confirm_unread else { return };
+        let n = self.unchecked_unread();
+        let verb = if what == Output::Export { "Export" } else { "Copy" };
+        let mut answer = None;
+        let modal = egui::Modal::new(egui::Id::unique("confirm_unread")).show(ctx, |ui| {
+            ui.set_max_width(380.0);
+            ui.heading("Unread text");
+            ui.label(format!(
+                "{n} area(s) couldn't be read and will stay visible. They look like text that OCR could not \
+                 recognise, so they may contain sensitive data."
+            ));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Redact them").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button(format!("{verb} anyway")).clicked() {
+                    answer = Some(false);
+                }
+                if ui.button("Cancel").clicked() {
+                    self.confirm_unread = None;
+                }
+            });
+        });
+        if modal.should_close() {
+            self.confirm_unread = None;
+        }
+        if let Some(redact) = answer {
+            self.confirm_unread = None;
+            if redact && let Some(doc) = &mut self.doc {
+                doc.items.iter_mut().filter(|i| i.m.rule_id == UNREAD_RULE).for_each(|i| i.checked = true);
+            }
+            self.run(what);
+        }
+    }
+
+    fn export(&mut self) {
+        if self.output_ready().is_err() {
+            return;
+        }
+        let Some(doc) = &self.doc else { return };
+        let formats: Vec<Format> = if doc.image().is_some() { Format::IMAGE.to_vec() } else { vec![Format::Txt] };
+        let filters: Vec<FileFilter> = formats
+            .iter()
+            .map(|f| FileFilter {
+                name: f.label(),
+                extensions: match f {
+                    Format::Png => &["png"],
+                    Format::Jpg => &["jpg", "jpeg"],
+                    Format::Webp => &["webp"],
+                    Format::Txt => &["txt"],
+                },
+            })
+            .collect();
+        let preferred = Format::from_name(&doc.name).unwrap_or(formats[0]);
+        let selected = formats.iter().position(|f| *f == preferred).unwrap_or(0);
+        let folder = self.source.as_deref().and_then(Path::parent);
+        let name = export::available_name(folder, &export::suggested_name(&doc.name, preferred));
+        let Some((path, index)) = platform::pick_save_file(self.hwnd, &filters, selected, folder, &name) else {
+            return; // cancelled
+        };
+        let format = formats.get(index).copied().unwrap_or(preferred);
+
+        let bytes = match doc.image() {
+            Some(_) => match self.burned_image(doc).map(|img| export::encode_image(&img, format)) {
+                Some(Ok(b)) => b,
+                Some(Err(e)) => return self.error = Some(e),
+                None => return,
+            },
+            None => match doc.redacted_text() {
+                Some(t) => zeroize::Zeroizing::new(t.as_bytes().to_vec()),
+                None => return,
+            },
+        };
+        match export::write_output(self.source.as_deref(), &path, &bytes) {
+            Ok(()) => {
+                let file = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                self.info = Some(format!("Saved {file}{}", Self::unread_note(doc)));
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn copy(&mut self) {
+        if self.output_ready().is_err() {
+            return;
+        }
+        let Some(doc) = &self.doc else { return };
+        let result = match doc.image() {
+            Some(_) => match self.burned_image(doc) {
+                Some(img) => {
+                    export::encode_image(&img, Format::Png).and_then(|png| platform::copy_image(self.hwnd, &png, &img))
+                }
+                None => return,
+            },
+            None => match doc.redacted_text() {
+                Some(t) => platform::copy_text(self.hwnd, &t),
+                None => return,
+            },
+        };
+        match result {
+            Ok(()) => {
+                self.info = Some(format!("Copied, kept out of clipboard history{}", Self::unread_note(doc)));
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn open_dialog(&mut self, ctx: &egui::Context) {
+        if let Some(path) = platform::pick_open_file(self.hwnd, FILTERS) {
+            self.open_path(ctx, &path);
+        }
+    }
+
+    /// Text wins when the clipboard holds both (e.g. cells copied from a
+    /// spreadsheet also carry a picture of the cells).
+    fn paste(&mut self, ctx: &egui::Context) {
+        match platform::clipboard_text(self.hwnd) {
+            Ok(Some(text)) if !text.is_empty() => return self.set_text_doc("clipboard.txt".into(), text),
+            Err(e) => return self.error = Some(e),
+            _ => {}
+        }
+        match platform::clipboard_image(self.hwnd) {
+            Ok(Some(bytes)) => self.set_image_doc(ctx, "clipboard.png".into(), &bytes),
+            Ok(None) => self.error = Some("The clipboard has no text or image to paste.".into()),
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn handle_input(&mut self, ctx: &egui::Context) {
+        let (open, paste, save, copy, dropped, zoom) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::COMMAND, Key::O),
+                i.consume_key(Modifiers::COMMAND, Key::V),
+                i.consume_key(Modifiers::COMMAND, Key::S),
+                i.consume_key(Modifiers::COMMAND, Key::C),
+                i.raw.dropped_files.first().map(|f| f.path().to_path_buf()),
+                i.zoom_delta(),
+            )
+        });
+        if open {
+            self.open_dialog(ctx);
+        }
+        if paste {
+            self.paste(ctx);
+        }
+        if save {
+            self.request(Output::Export);
+        }
+        if copy {
+            self.request(Output::Copy);
+        }
+        if let Some(path) = dropped {
+            self.open_path(ctx, &path);
+        }
+        if zoom != 1.0 {
+            self.set_zoom(self.zoom * zoom);
+        }
+    }
+
+    fn set_zoom(&mut self, z: f32) {
+        let z = z.clamp(0.05, 8.0);
+        if (z - self.zoom).abs() > f32::EPSILON {
+            self.zoom = z;
+            self.invalidate_preview();
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        ui.horizontal(|ui| {
+            if ui.button("Open").on_hover_text("Open a file (Ctrl+O)").clicked() {
+                self.open_dialog(&ctx);
+            }
+            if ui.button("Paste").on_hover_text("Paste text or an image from the clipboard (Ctrl+V)").clicked() {
+                self.paste(&ctx);
+            }
+            let ready = self.output_ready();
+            let why = ready.err().unwrap_or_default();
+            let export = ui
+                .add_enabled(ready.is_ok(), egui::Button::new("Export"))
+                .on_hover_text("Save a redacted copy (Ctrl+S). The original is never changed.")
+                .on_disabled_hover_text(why);
+            if export.clicked() {
+                self.request(Output::Export);
+            }
+            let copy = ui
+                .add_enabled(ready.is_ok(), egui::Button::new("Copy"))
+                .on_hover_text("Copy the redacted result (Ctrl+C), kept out of clipboard history")
+                .on_disabled_hover_text(why);
+            if copy.clicked() {
+                self.request(Output::Copy);
+            }
+            if ui.button("Settings").clicked() {
+                self.show_settings = !self.show_settings;
+            }
+            ui.separator();
+            if ui.button("−").on_hover_text("Zoom out (Ctrl+scroll)").clicked() {
+                self.set_zoom(self.zoom / 1.25);
+            }
+            ui.label(format!("{:.0}%", self.zoom * 100.0));
+            if ui.button("+").on_hover_text("Zoom in (Ctrl+scroll)").clicked() {
+                self.set_zoom(self.zoom * 1.25);
+            }
+            if self.texture.is_some() && ui.button("Fit").clicked() {
+                self.fit_pending = true;
+            }
+            if self.texture.is_some() {
+                ui.separator();
+                ui.weak("Drag on the image to add a box · click a box to remove it");
+            }
+        });
+    }
+
+    fn detected_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Detected");
+        ui.separator();
+        let Some(doc) = &mut self.doc else {
+            ui.weak("Open a file to scan it.");
+            return;
+        };
+        let mut changed = false;
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            if let Some(body) = doc.image() {
+                match &body.ocr {
+                    OcrState::Running => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Reading text (OCR)…");
+                        });
+                    }
+                    OcrState::Done { language, .. } => _ = ui.weak(format!("OCR language: {language}")),
+                    OcrState::Failed(e) => _ = ui.colored_label(ERROR_TEXT, e.to_string()),
+                }
+                ui.add_space(4.0);
+            }
+            let ocr_running = doc.image().is_some_and(|b| matches!(b.ocr, OcrState::Running));
+            if doc.items.is_empty() && !ocr_running {
+                ui.label("Nothing detected.");
+            }
+
+            for rule in self.registry.rules() {
+                let idx: Vec<usize> =
+                    doc.items.iter().enumerate().filter(|(_, it)| it.m.rule_id == rule.id()).map(|(i, _)| i).collect();
+                if idx.is_empty() {
+                    continue;
+                }
+                let checked = idx.iter().filter(|&&i| doc.items[i].checked).count();
+                let mut all = checked == idx.len();
+                let id = ui.make_persistent_id(rule.id());
+                CollapsingState::load_with_default_open(ui.ctx(), id, true)
+                    .show_header(ui, |ui| {
+                        let cb = Checkbox::new(&mut all, format!("{} ({})", rule.label(), idx.len()))
+                            .indeterminate(checked > 0 && checked < idx.len());
+                        if ui.add(cb).changed() {
+                            for &i in &idx {
+                                doc.items[i].checked = all;
+                            }
+                            changed = true;
+                        }
+                    })
+                    .body(|ui| {
+                        for &i in &idx {
+                            let item = &mut doc.items[i];
+                            let mut text = RichText::new(&item.m.masked).monospace();
+                            if item.m.confidence == Confidence::Low {
+                                text = text.color(LOW_TEXT);
+                            }
+                            let mut r = ui.checkbox(&mut item.checked, text);
+                            if !item.m.kind.is_empty() {
+                                r = r.on_hover_text(item.m.kind);
+                            }
+                            if item.m.confidence == Confidence::Low {
+                                r = r.on_hover_text(
+                                    "Low confidence: the checksum failed or there is no context. Check before redacting.",
+                                );
+                            }
+                            changed |= r.changed();
+                        }
+                    });
+            }
+
+            // Areas that look like text but no OCR pass could read.
+            let unread: Vec<usize> =
+                doc.items.iter().enumerate().filter(|(_, it)| it.m.rule_id == UNREAD_RULE).map(|(i, _)| i).collect();
+            if !unread.is_empty() {
+                ui.separator();
+                ui.colored_label(
+                    UNREAD,
+                    format!("{} area(s) look like text that OCR could not read. Check them:", unread.len()),
+                );
+                let checked = unread.iter().filter(|&&i| doc.items[i].checked).count();
+                let mut all = checked == unread.len();
+                let cb = Checkbox::new(&mut all, "Redact all unread areas")
+                    .indeterminate(checked > 0 && checked < unread.len());
+                if ui.add(cb).changed() {
+                    unread.iter().for_each(|&i| doc.items[i].checked = all);
+                    changed = true;
+                }
+                ui.indent("unread", |ui| {
+                    for &i in &unread {
+                        let item = &mut doc.items[i];
+                        changed |= ui.checkbox(&mut item.checked, item.m.masked.as_str()).changed();
+                    }
+                });
+            }
+
+            if let Some(body) = doc.image_mut() {
+                ui.separator();
+                ui.strong(format!("Manual boxes ({})", body.manual.len()));
+                let mut remove = None;
+                // A grid keeps every Remove button in one column.
+                egui::Grid::new("manual_boxes").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
+                    for (i, b) in body.manual.iter().enumerate() {
+                        ui.label(format!("Box {}", i + 1));
+                        ui.label(format!("{:.0}×{:.0} px", b.w, b.h));
+                        if ui.small_button("Remove").clicked() {
+                            remove = Some(i);
+                        }
+                        ui.end_row();
+                    }
+                });
+                if let Some(i) = remove {
+                    body.manual.remove(i);
+                }
+
+                ui.separator();
+                ui.strong("Image metadata");
+                if body.metadata.is_empty() {
+                    ui.weak("None found.");
+                } else {
+                    ui.weak("Always stripped on export:");
+                    for m in &body.metadata {
+                        ui.label(format!("• {m}"));
+                    }
+                }
+            }
+        });
+        if changed {
+            self.invalidate_preview();
+        }
+    }
+
+    fn build_text_preview(&self, doc: &Document, text: &str) -> LayoutJob {
+        let font = FontId::monospace(14.0 * self.zoom);
+        let plain = TextFormat { font_id: font.clone(), color: PAPER_TEXT, ..Default::default() };
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = f32::INFINITY;
+        let push = |job: &mut LayoutJob, s: &str, fmt: TextFormat| {
+            if s.contains('\r') {
+                job.append(&s.replace('\r', ""), 0.0, fmt);
+            } else {
+                job.append(s, 0.0, fmt);
+            }
+        };
+
+        // Matches may overlap (a low-confidence one around a high-confidence
+        // one), so split the text at every match boundary and style each
+        // segment: checked wins (black), then unchecked high, then low.
+        let mut cuts: Vec<usize> = vec![0, text.len()];
+        cuts.extend(doc.items.iter().flat_map(|i| [i.m.range.start, i.m.range.end]));
+        cuts.sort_unstable();
+        cuts.dedup();
+        for w in cuts.windows(2) {
+            let seg = w[0]..w[1];
+            let covering = doc.items.iter().filter(|i| i.m.range.start <= seg.start && seg.end <= i.m.range.end);
+            let (mut checked, mut high, mut low) = (false, false, false);
+            for i in covering {
+                checked |= i.checked;
+                high |= i.m.confidence == Confidence::High;
+                low |= i.m.confidence == Confidence::Low;
+            }
+            let s = &text[seg];
+            if checked {
+                // Exactly what the export will contain: one █ per char, black.
+                let blocks: String = s.chars().map(|c| if c == '\n' || c == '\r' { c } else { BLOCK }).collect();
+                let fmt = TextFormat { color: Color32::BLACK, background: Color32::BLACK, ..plain.clone() };
+                push(&mut job, &blocks, fmt);
+            } else if high || low {
+                let bg = if high { HIGHLIGHT } else { HIGHLIGHT_LOW };
+                push(&mut job, s, TextFormat { color: Color32::BLACK, background: bg, ..plain.clone() });
+            } else {
+                push(&mut job, s, plain.clone());
+            }
+        }
+        job
+    }
+
+    fn preview_area(&mut self, ui: &mut egui::Ui) {
+        let Some(doc) = &self.doc else {
+            ui.centered_and_justified(|ui| {
+                ui.label(
+                    RichText::new(
+                        "Drop a file here, or use Open / Paste\n\nText: TXT, MD, CSV, JSON, LOG\nImages: PNG, JPG, WebP, BMP",
+                    )
+                    .size(18.0)
+                    .weak(),
+                );
+            });
+            return;
+        };
+        if let Some(text) = doc.text() {
+            if self.preview.is_none() {
+                self.preview = Some(self.build_text_preview(doc, text));
+            }
+            let job = self.preview.clone().expect("built above");
+            // Light "paper" so the black boxes stand out in both themes.
+            egui::Frame::new().fill(PAPER).inner_margin(12.0).corner_radius(4.0).show(ui, |ui| {
+                ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                    // Not selectable: the preview must not become a way to copy text out.
+                    ui.add(egui::Label::new(job).selectable(false).extend());
+                });
+            });
+        } else {
+            // Permanent reminder: OCR is never a guarantee.
+            egui::Panel::bottom("ocr_note").show_separator_line(false).show(ui, |ui| {
+                ui.colored_label(LOW_TEXT, "Note: OCR can miss text, check the image before exporting.");
+            });
+            self.image_preview(ui);
+        }
+    }
+
+    fn image_preview(&mut self, ui: &mut egui::Ui) {
+        let Self { doc: Some(doc), texture: Some(texture), zoom, fit_pending, padding, drag_from, .. } = self else {
+            return;
+        };
+        let Some((iw, ih)) = doc.image().map(|b| (b.image.width, b.image.height)) else { return };
+        if *fit_pending {
+            let avail = ui.available_size() - Vec2::splat(16.0);
+            *zoom = (avail.x / iw as f32).min(avail.y / ih as f32).clamp(0.05, 1.0);
+            *fit_pending = false;
+        }
+        let zoom = *zoom;
+        let pad = *padding;
+
+        let no_drag_scroll = ScrollSource { drag: DragScroll::Never, ..Default::default() };
+        ScrollArea::both().auto_shrink(false).scroll_source(no_drag_scroll).show(ui, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(iw as f32, ih as f32) * zoom, Sense::click_and_drag());
+            let painter = ui.painter_at(rect);
+            painter.image(texture.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+
+            // The exact pixel area that will be burned in, in screen space.
+            let burn_rect = |r: &PixelRect| {
+                let (x0, y0, x1, y1) = r.padded_pixels(pad, iw, ih);
+                Rect::from_min_max(
+                    rect.min + Vec2::new(x0 as f32, y0 as f32) * zoom,
+                    rect.min + Vec2::new(x1 as f32, y1 as f32) * zoom,
+                )
+            };
+            let to_image = |p: Pos2| {
+                (((p.x - rect.min.x) / zoom).clamp(0.0, iw as f32), ((p.y - rect.min.y) / zoom).clamp(0.0, ih as f32))
+            };
+
+            for item in &doc.items {
+                for b in &item.boxes {
+                    if item.checked {
+                        painter.rect_filled(burn_rect(b), 0.0, Color32::BLACK);
+                    } else {
+                        let color = if item.m.rule_id == UNREAD_RULE {
+                            UNREAD
+                        } else if item.m.confidence == Confidence::Low {
+                            HIGHLIGHT_LOW
+                        } else {
+                            HIGHLIGHT
+                        };
+                        painter.rect_stroke(burn_rect(b), 0.0, Stroke::new(2.0, color), StrokeKind::Outside);
+                    }
+                }
+            }
+            if let Some(body) = doc.image() {
+                for b in &body.manual {
+                    painter.rect_filled(burn_rect(b), 0.0, Color32::BLACK);
+                }
+            }
+
+            // Draw a new box by dragging.
+            if resp.drag_started() {
+                *drag_from = ui.input(|i| i.pointer.press_origin()).map(to_image);
+            }
+            let current = resp.interact_pointer_pos().map(to_image);
+            if let (Some(from), Some(to)) = (*drag_from, current)
+                && resp.dragged()
+            {
+                let r = PixelRect::from_corners(from, to);
+                let screen = Rect::from_min_max(
+                    rect.min + Vec2::new(r.x, r.y) * zoom,
+                    rect.min + Vec2::new(r.right(), r.bottom()) * zoom,
+                );
+                painter.rect_stroke(screen, 0.0, Stroke::new(1.5, DRAW_OUTLINE), StrokeKind::Outside);
+            }
+            if resp.drag_stopped()
+                && let (Some(from), Some(to)) = (drag_from.take(), current)
+            {
+                let r = PixelRect::from_corners(from, to);
+                if r.w >= 3.0
+                    && r.h >= 3.0
+                    && let Some(body) = doc.image_mut()
+                {
+                    body.manual.push(r);
+                }
+            }
+
+            // Click a box to remove it: manual boxes are deleted, detected
+            // ones are unchecked (and re-checked on a second click).
+            if resp.clicked()
+                && let Some((x, y)) = resp.interact_pointer_pos().map(to_image)
+            {
+                let hit = |r: &PixelRect| {
+                    let (x0, y0, x1, y1) = r.padded_pixels(pad, iw, ih);
+                    x >= x0 as f32 && x <= x1 as f32 && y >= y0 as f32 && y <= y1 as f32
+                };
+                let manual_hit = doc.image().and_then(|b| b.manual.iter().rposition(&hit));
+                if let Some(i) = manual_hit {
+                    doc.image_mut().expect("image doc").manual.remove(i);
+                } else if let Some(item) = doc.items.iter_mut().find(|it| it.boxes.iter().any(&hit)) {
+                    item.checked = !item.checked;
+                }
+            }
+            resp.on_hover_cursor(CursorIcon::Crosshair);
+        });
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if let Some(err) = &self.error {
+                ui.colored_label(ERROR_TEXT, err);
+                if ui.small_button("Dismiss").clicked() {
+                    self.error = None;
+                }
+            } else if let Some(info) = &self.info {
+                ui.colored_label(OK_TEXT, info);
+                if ui.small_button("OK").clicked() {
+                    self.info = None;
+                }
+            } else if let Some(doc) = &self.doc {
+                let sel = doc.items.iter().filter(|i| i.checked).count();
+                match doc.image() {
+                    Some(b) => ui.label(format!(
+                        "{}  ·  {}×{} px  ·  {} of {} detections + {} manual boxes will be burned in",
+                        doc.name,
+                        b.image.width,
+                        b.image.height,
+                        sel,
+                        doc.items.len(),
+                        b.manual.len()
+                    )),
+                    None => {
+                        ui.label(format!("{}  ·  {} of {} matches will be redacted", doc.name, sel, doc.items.len()))
+                    }
+                };
+            } else {
+                ui.weak("Fully offline. Nothing is written to disk.");
+            }
+        });
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_settings;
+        let mut rescan = false;
+        egui::Window::new("Settings").open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
+            ui.strong("Detection rules");
+            for rule in self.registry.rules() {
+                let on = self.enabled.entry(rule.id()).or_insert(true);
+                rescan |= ui.checkbox(on, rule.label()).changed();
+            }
+            ui.separator();
+            ui.strong("Image boxes");
+            ui.add(egui::Slider::new(&mut self.padding, 0.0..=20.0).step_by(1.0).text("padding (px)"));
+            ui.separator();
+            ui.strong("Privacy");
+            if ui.checkbox(&mut self.capture_on, "Hide this window from screenshots and screen sharing").changed() {
+                self.capture = platform::set_capture_protection(self.hwnd, self.capture_on);
+            }
+            let (color, text) = match self.capture {
+                CaptureProtection::Excluded => (OK_TEXT, "Active: the window is invisible to captures."),
+                CaptureProtection::Blackout => (
+                    LOW_TEXT,
+                    "Active (fallback): this Windows version is older than 10 2004, so captures show the window \
+                     as a black rectangle instead of hiding it.",
+                ),
+                CaptureProtection::Off => (LOW_TEXT, "Off: screenshots and screen sharing can see this window."),
+                CaptureProtection::Unavailable => (ERROR_TEXT, "Not available: Windows refused capture protection."),
+            };
+            ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
+            ui.separator();
+            ui.weak("Settings are not saved: they reset when ivred closes.");
+        });
+        self.show_settings = open;
+        if rescan && let Some(mut doc) = self.doc.take() {
+            doc.rescan(&self.registry, self.is_enabled());
+            self.doc = Some(doc);
+            self.invalidate_preview();
+        }
+    }
+
+    fn drop_overlay(&self, ctx: &egui::Context) {
+        if ctx.input(|i| i.raw.hovered_files.is_empty()) {
+            return;
+        }
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("ivred_drop")));
+        let rect = ctx.content_rect();
+        painter.rect_filled(rect, 0.0, Color32::from_black_alpha(180));
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Drop to open",
+            FontId::proportional(28.0),
+            Color32::WHITE,
+        );
+    }
+}
+
+/// Uploads the image for display, downscaled if it exceeds the GPU's
+/// texture size limit (boxes are positioned in original pixels regardless).
+fn upload_texture(ctx: &egui::Context, img: &Rgba) -> TextureHandle {
+    let max = ctx.input(|i| i.max_texture_side) as u32;
+    let color = if img.width <= max && img.height <= max {
+        egui::ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.pixels)
+    } else {
+        let s = max as f32 / img.width.max(img.height) as f32;
+        let (w, h) = (((img.width as f32 * s) as u32).max(1), ((img.height as f32 * s) as u32).max(1));
+        let view = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(img.width, img.height, &img.pixels[..])
+            .expect("buffer matches dimensions");
+        let small = zeroize::Zeroizing::new(
+            image::imageops::resize(&view, w, h, image::imageops::FilterType::Triangle).into_raw(),
+        );
+        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &small)
+    };
+    ctx.load_texture("ivred-image", color, TextureOptions::LINEAR)
+}
+
+impl eframe::App for IvredApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.poll_ocr();
+        self.handle_input(&ctx);
+
+        egui::Panel::top("toolbar").show(ui, |ui| {
+            ui.add_space(4.0);
+            self.toolbar(ui);
+            ui.add_space(4.0);
+        });
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        egui::Panel::right("detected").default_size(320.0).min_size(240.0).show(ui, |ui| {
+            ui.with_layout(Layout::top_down(Align::Min), |ui| self.detected_panel(ui));
+        });
+        egui::CentralPanel::default_margins().show(ui, |ui| self.preview_area(ui));
+
+        self.settings_window(&ctx);
+        self.unread_dialog(&ctx);
+        self.drop_overlay(&ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.close_doc();
+    }
+}

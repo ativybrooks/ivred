@@ -1,0 +1,18 @@
+//! ivred: offline detection and redaction of sensitive data.
+//!
+//! The library half holds everything that is platform independent and
+//! testable (detectors, masking, redaction, file decoding). Platform specific
+//! code lives behind `platform`.
+
+#[cfg(feature = "harness")]
+pub mod batch;
+pub mod detect;
+pub mod document;
+pub mod export;
+pub mod mask;
+pub mod metadata;
+pub mod ocr;
+pub mod platform;
+pub mod raster;
+pub mod redact;
+pub mod text_io;

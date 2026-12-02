@@ -1,0 +1,90 @@
+//! Platform services. Everything OS-specific sits behind these functions so
+//! other platforms can be added by implementing the same module.
+//!
+//! v1 implements Windows only; other targets get stubs that report the
+//! feature as unavailable.
+
+use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use self::windows as imp;
+
+#[cfg(not(windows))]
+mod unsupported;
+#[cfg(not(windows))]
+use self::unsupported as imp;
+
+/// Native window handle as an integer (HWND on Windows), 0 if unknown.
+pub type WindowId = isize;
+
+pub struct FileFilter {
+    pub name: &'static str,
+    /// Extensions without the dot.
+    pub extensions: &'static [&'static str],
+}
+
+/// Shows an Open dialog. The selection is not added to the OS "recent files".
+pub fn pick_open_file(owner: WindowId, filters: &[FileFilter]) -> Option<PathBuf> {
+    imp::pick_open_file(owner, filters)
+}
+
+/// Reads text from the clipboard, if there is any.
+pub fn clipboard_text(owner: WindowId) -> Result<Option<Zeroizing<String>>, String> {
+    imp::clipboard_text(owner)
+}
+
+/// Reads an image from the clipboard as encoded file bytes (PNG or BMP),
+/// ready for [`crate::raster::decode_image`].
+pub fn clipboard_image(owner: WindowId) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+    imp::clipboard_image(owner)
+}
+
+/// Runs offline OCR using the user's profile languages. Blocking: call it
+/// from a worker thread. Boxes are returned in `image` pixel coordinates.
+pub fn ocr(image: &crate::raster::Rgba) -> Result<crate::ocr::OcrPage, crate::ocr::OcrError> {
+    imp::ocr(image)
+}
+
+/// Shows a Save dialog starting in `folder` with `file_name` filled in.
+/// Returns the chosen path and the index of the chosen filter. Not added to
+/// the OS "recent files".
+pub fn pick_save_file(
+    owner: WindowId,
+    filters: &[FileFilter],
+    selected: usize,
+    folder: Option<&Path>,
+    file_name: &str,
+) -> Option<(PathBuf, usize)> {
+    imp::pick_save_file(owner, filters, selected, folder, file_name)
+}
+
+/// Copies text, kept out of clipboard history, cloud sync and monitors.
+pub fn copy_text(owner: WindowId, text: &str) -> Result<(), String> {
+    imp::copy_text(owner, text)
+}
+
+/// Copies an image (PNG bytes plus raw pixels for apps that want a bitmap),
+/// kept out of clipboard history, cloud sync and monitors.
+pub fn copy_image(owner: WindowId, png: &[u8], image: &crate::raster::Rgba) -> Result<(), String> {
+    imp::copy_image(owner, png, image.width, image.height, &image.pixels)
+}
+
+/// What capture protection actually achieved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureProtection {
+    /// The window is invisible to screenshots, recordings and screen sharing.
+    Excluded,
+    /// Older Windows (before 10 2004): the window shows as a black rectangle.
+    Blackout,
+    Off,
+    /// The OS refused both modes.
+    Unavailable,
+}
+
+/// Turns capture protection on or off for the app window.
+pub fn set_capture_protection(owner: WindowId, on: bool) -> CaptureProtection {
+    imp::set_capture_protection(owner, on)
+}

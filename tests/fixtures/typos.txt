@@ -1,0 +1,6 @@
+ivred test fixture: values with ONE typo each, so their checksum fails. ALL DATA IS FAKE.
+IBAN: IT61 X054 2811 1010 0000 0123 456
+Card: 4111 1111 1111 1112
+Codice fiscale: RSSMRA85T10A562T
+P.IVA 12345678904
+BTC 1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN3

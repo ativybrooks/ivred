@@ -1,0 +1,96 @@
+//! End-to-end OCR on rendered fixtures (fake data). Windows only. Each test
+//! passes with a note when the machine has no OCR language installed, which
+//! is common on CI images.
+
+#![cfg(windows)]
+
+use ivred::detect::{Confidence, Registry};
+use ivred::document::{Document, OcrState, UNREAD_RULE};
+use ivred::ocr::OcrError;
+use ivred::raster::{PixelRect, decode_image};
+
+/// Runs the full OCR + detection pipeline on a fixture. `None` = no OCR language.
+fn scan(fixture: &str) -> Option<Document> {
+    let path = format!("{}/tests/fixtures/{fixture}", env!("CARGO_MANIFEST_DIR"));
+    let image = decode_image(&std::fs::read(path).unwrap()).unwrap();
+    let result = ivred::platform::ocr(&image);
+    if matches!(result, Err(OcrError::NoLanguage)) {
+        eprintln!("skipped: no OCR language installed");
+        return None;
+    }
+    let mut doc = Document::from_image(fixture.into(), image, Vec::new());
+    doc.set_ocr_result(result, &Registry::with_default_rules(), |_| true);
+    assert!(matches!(doc.image().unwrap().ocr, OcrState::Done { .. }));
+    Some(doc)
+}
+
+fn describe(doc: &Document) -> Vec<(String, String, bool)> {
+    doc.items.iter().map(|i| (i.m.rule_id.to_string(), doc.matched_str(i).to_string(), i.checked)).collect()
+}
+
+fn find<'a>(doc: &'a Document, rule: &str) -> &'a ivred::document::Item {
+    doc.items
+        .iter()
+        .find(|i| i.m.rule_id == rule)
+        .unwrap_or_else(|| panic!("{rule} not found; found {:?}", describe(doc)))
+}
+
+#[test]
+fn finds_and_boxes_sensitive_data() {
+    let Some(doc) = scan("ocr_sample.png") else { return };
+    let (w, h) = doc.image().map(|b| (b.image.width as f32, b.image.height as f32)).unwrap();
+    for rule in ["email", "iban", "card", "password"] {
+        let item = find(&doc, rule);
+        assert!(item.checked, "{rule} should be high confidence");
+        for b in &item.boxes {
+            assert!(b.w > 10.0 && b.h > 5.0 && b.right() <= w + 1.0 && b.bottom() <= h + 1.0, "{rule}: bad box {b:?}");
+        }
+    }
+    // The password box covers the value, not the start of the key.
+    let pw = find(&doc, "password");
+    assert_eq!(doc.matched_str(pw), "hunter2");
+    assert!(pw.boxes[0].x > 100.0, "{:?}", pw.boxes);
+    assert!(doc.items.iter().all(|i| i.m.rule_id != UNREAD_RULE), "nothing should be unread: {:?}", describe(&doc));
+}
+
+/// Windows OCR skips the line "Card: 4111 1111 1111 1111" entirely (every
+/// scale and preprocessing tried). The line must at least be flagged as
+/// unread text so it is never silently left visible.
+#[test]
+fn skipped_4111_line_is_flagged_as_unread() {
+    let Some(doc) = scan("ocr_card_4111.png") else { return };
+    // The card line is the second text line: roughly y 60..95, x 20..400.
+    let card_line = PixelRect::new(20.0, 60.0, 380.0, 35.0);
+    let caught = doc.items.iter().any(|i| {
+        (i.m.rule_id == "card" || i.m.rule_id == UNREAD_RULE)
+            && i.boxes.iter().any(|b| b.y < card_line.bottom() && card_line.y < b.bottom() && b.w > 200.0)
+    });
+    assert!(caught, "card line neither detected nor flagged: {:?}", describe(&doc));
+}
+
+/// Known limitation, kept so an engine or preprocessing change that fixes
+/// it is noticed: run with `cargo test -- --ignored`.
+#[test]
+#[ignore = "known limitation: Windows OCR does not read runs of 1111"]
+fn known_limitation_4111_card_is_read() {
+    let Some(doc) = scan("ocr_card_4111.png") else { return };
+    find(&doc, "card");
+}
+
+#[test]
+fn small_text_in_large_screenshot() {
+    let Some(doc) = scan("ocr_small_text.png") else { return };
+    assert!(find(&doc, "email").checked);
+    // OCR misreads parts of the 9 px IBAN; it must still be reported.
+    let iban = find(&doc, "iban");
+    assert!(iban.boxes[0].w > 100.0, "{:?}", iban.boxes);
+}
+
+#[test]
+fn dark_mode_screenshot() {
+    let Some(doc) = scan("ocr_dark.png") else { return };
+    assert!(find(&doc, "email").checked);
+    let token = find(&doc, "api_keys");
+    assert_eq!(token.m.confidence, Confidence::High);
+    assert!(token.boxes[0].w > 300.0, "token box should span the token: {:?}", token.boxes);
+}

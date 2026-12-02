@@ -1,0 +1,55 @@
+name: Release
+
+# Push a version tag (e.g. v1.0.0) matching Cargo.toml's version to build
+# the Windows executable and publish it with its SHA-256 checksum.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-12
+        with:
+          toolchain: stable
+
+      - name: Check tag matches Cargo.toml version
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ("v$version" -ne "${{ github.ref_name }}") {
+            throw "Tag ${{ github.ref_name }} does not match Cargo.toml version $version"
+          }
+
+      - name: Test
+        run: cargo test --locked --release
+
+      - name: Build
+        # No `harness` feature: release builds never contain batch mode or
+        # the debug-only capture switch.
+        run: cargo build --locked --release
+
+      - name: Package with checksum
+        shell: pwsh
+        run: |
+          $name = "ivred-${{ github.ref_name }}-windows-x64.exe"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/ivred.exe "dist/$name"
+          $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name" | Out-File -Encoding ascii -NoNewline "dist/$name.sha256"
+          Get-Content "dist/$name.sha256"
+
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          files: |
+            dist/*.exe
+            dist/*.sha256
+          generate_release_notes: true

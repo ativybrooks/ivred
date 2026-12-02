@@ -1,0 +1,75 @@
+//! Passwords in `key=value` / `key: value` patterns. Only the value is
+//! redacted; the key stays visible.
+
+use super::lazy_regex;
+use crate::detect::{Confidence, Finding, Rule, Source};
+
+// The key may have a prefix ("db_password", "client-secret") or a numeric
+// suffix ("password_2"); other suffixes ("password_hash") are not values.
+lazy_regex!(
+    KEY,
+    r#"(?i)\b(?:[a-z0-9]+[_-])*(?:pass(?:word|wd|phrase)?|pwd|psw|pw|secret)(?:[_-]?\d+)?\b["']?[ \t]*([:=])[ \t]*"#
+);
+
+pub struct Passwords;
+
+impl Rule for Passwords {
+    fn id(&self) -> &'static str {
+        "password"
+    }
+    fn label(&self) -> &'static str {
+        "Passwords"
+    }
+    fn find(&self, text: &str, _source: Source) -> Vec<Finding> {
+        let mut out = Vec::new();
+        for c in KEY.captures_iter(text) {
+            let start = c.get(0).expect("whole match").end();
+            let rest = &text[start..];
+            let line = rest.split(['\r', '\n']).next().unwrap_or("");
+
+            let range = if let Some(q) = line.chars().next().filter(|q| *q == '"' || *q == '\'') {
+                // Quoted: up to the closing quote, or end of line if unterminated.
+                let inner = &line[1..];
+                let len = inner.find(q).unwrap_or(inner.len());
+                start + 1..start + 1 + len
+            } else if &c[1] == ":" {
+                // "password: ..." usually runs to the end of the line. Over-redacting
+                // beats leaking a passphrase with spaces.
+                start..start + line.trim_end().len()
+            } else {
+                // key=value: stops at whitespace or common delimiters (URL query,
+                // connection strings, JSON).
+                let len = line.find([' ', '\t', ',', ';', '&', '"', '\'', ')', ']', '}', '<']).unwrap_or(line.len());
+                start..start + len
+            };
+            if !range.is_empty() {
+                out.push(Finding::new(range, Confidence::High));
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::detect::rules::test_util::strs;
+
+    #[test]
+    fn value_only() {
+        let t = "user=bob password=hunter2 next\nPassword: correct horse battery\n\
+                 {\"password\": \"s3cr3t!\"}\nhttps://x.y/?pwd=abc&x=1\nServer=db;Pwd=p@ss;";
+        assert_eq!(strs(&Passwords, t), ["hunter2", "correct horse battery", "s3cr3t!", "abc", "p@ss"]);
+    }
+
+    #[test]
+    fn prefixed_and_numbered_keys() {
+        let t = "{\"db_password\": \"a1\", \"password_2\": \"b2\"}\nSMTP-PASS=c3\nclient_secret: d4";
+        assert_eq!(strs(&Passwords, t), ["a1", "b2", "c3", "d4"]);
+    }
+
+    #[test]
+    fn ignores_labels_without_value() {
+        assert!(strs(&Passwords, "Password:\nUsername: bob\npassword_hash=xyz").is_empty());
+    }
+}

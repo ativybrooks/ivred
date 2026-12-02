@@ -1,0 +1,14 @@
+ivred test fixture. ALL DATA IN THIS FILE IS FAKE.
+
+Contact: mario.rossi@example.com, phone +39 333 123 4567, office 02 1234 5678
+IBAN: IT60 X054 2811 1010 0000 0123 456
+Card: 4111 1111 1111 1111
+Codice fiscale: RSSMRA85T10A562S
+P.IVA 12345678903
+Server 192.168.10.20 and 2001:db8::8a2e:370:7334
+Docs at https://example.org/docs?id=42 and expyuzz4wqqyqhjn.onion
+aws_access_key_id = AKIAIOSFODNN7EXAMPLE
+token ghp_a1B2a1B2a1B2a1B2a1B2a1B2a1B2a1B2a1B2
+password=hunter2
+BTC 1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2
+ETH 0x52908400098527886E0F7030069857D2E4169EE7
