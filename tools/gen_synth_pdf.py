@@ -247,7 +247,11 @@ def plant_traps(data, rng, secrets, truth, every=False):
             w._root_object[NameObject("/OpenAction")] = w._add_object(action)
             names = DictionaryObject({NameObject("/Names"): ArrayObject([TextStringObject("init"), w._add_object(
                 DictionaryObject(action))])})
-            w._root_object[NameObject("/Names")] = DictionaryObject({NameObject("/JavaScript"): w._add_object(names)})
+            # Merge into the existing names tree: replacing it would unlink
+            # an attachment planted before.
+            if "/Names" not in w._root_object:
+                w._root_object[NameObject("/Names")] = DictionaryObject()
+            w._root_object["/Names"].get_object()[NameObject("/JavaScript")] = w._add_object(names)
         elif where == "annotation":
             w.add_annotation(0, TextAnnotation(text=f"Nota: {trap(where)}", rect=(20, 20, 40, 40)))
         elif where == "bookmark":
@@ -262,17 +266,18 @@ def incremental_update(data, rng, secrets, truth):
     (still in the file) keeps a secret the current pages don't show."""
     cat, label, value = secrets.make()
     truth["traps"].append({"where": "old_revision", "category": cat, "value": value})
-    # Revision 1: an extra page with the secret.
-    w = PdfWriter(clone_from=PdfReader(io.BytesIO(data)))
+    # Revision 1, appended so everything planted before survives: an extra
+    # page with the secret.
     c_buf = io.BytesIO()
     c = canvas.Canvas(c_buf, pagesize=A4, invariant=1)
     c.setFont("Helvetica", 11)
     c.drawString(56, 700, f"{label}: {value}")
     c.save()
+    w = PdfWriter(io.BytesIO(data), incremental=True)
     w.add_page(PdfReader(c_buf).pages[0])
     rev1 = io.BytesIO()
     w.write(rev1)
-    # Revision 2 (incremental): that page is removed again.
+    # Revision 2, appended too: that page is removed again.
     inc = PdfWriter(io.BytesIO(rev1.getvalue()), incremental=True)
     inc.remove_page(len(inc.pages) - 1)
     out = io.BytesIO()
