@@ -7,8 +7,9 @@
 //! matched text. Files ending in `.truth.json` (ground truth written by
 //! `tools/gen_synth.py`) are skipped.
 
+use crate::analyse;
 use crate::detect::{Confidence, Registry};
-use crate::document::{Document, OcrState, UNREAD_RULE};
+use crate::document::{Document, OcrState, PageState, UNREAD_RULE};
 use crate::export::{self, Format};
 use crate::raster;
 use crate::text_io::{self, FileKind};
@@ -33,6 +34,10 @@ struct FileReport {
     counts: BTreeMap<String, usize>,
     low_confidence: usize,
     unread: usize,
+    /// PDFs: `[[width, height], ...]` of each page image in pixels at
+    /// `analyse::ANALYSIS_DPI`, and how many pages could not be read.
+    pages: Vec<(u32, u32)>,
+    page_errors: usize,
 }
 
 fn json_str(s: &str) -> String {
@@ -72,6 +77,8 @@ fn process(path: &Path, out_dir: &Path, registry: &Registry) -> FileReport {
         counts: BTreeMap::new(),
         low_confidence: 0,
         unread: 0,
+        pages: Vec::new(),
+        page_errors: 0,
     };
     let result = (|| -> Result<Document, String> {
         match text_io::kind_of(path) {
@@ -104,6 +111,33 @@ fn process(path: &Path, out_dir: &Path, registry: &Registry) -> FileReport {
                     .map_err(|e| e.to_string())?;
                 Ok(doc)
             }
+            Some(FileKind::Pdf) => {
+                // Export arrives in M4; for now PDFs are analysed and reported.
+                rep.kind = "pdf";
+                let bytes = text_io::read_file(path, crate::pdf::MAX_PDF_BYTES)?;
+                let pages = crate::pdf::page_count(&bytes).map_err(|e| e.to_string())?;
+                let mut results = Vec::with_capacity(pages);
+                analyse::pdf_pages(&bytes, |_, r| {
+                    results.push(r);
+                    true
+                })
+                .map_err(|e| e.to_string())?;
+                let mut doc = Document::from_pdf(file.clone(), bytes, pages);
+                for (i, r) in results.into_iter().enumerate() {
+                    doc.set_page_scan(i, r, registry, |_| true);
+                }
+                for p in &doc.pdf().expect("pdf document").pages {
+                    rep.pages.push(p.size.unwrap_or((0, 0)));
+                    match &p.state {
+                        PageState::Done { ocr: OcrState::Done { language, .. }, .. } if rep.language.is_empty() => {
+                            rep.language = language.clone();
+                        }
+                        PageState::Failed(_) => rep.page_errors += 1,
+                        _ => {}
+                    }
+                }
+                Ok(doc)
+            }
             None => Err("unsupported file type".into()),
         }
     })();
@@ -116,8 +150,9 @@ fn process(path: &Path, out_dir: &Path, registry: &Registry) -> FileReport {
             return rep;
         }
     };
-    let size = doc.image().map(|b| (b.image.width, b.image.height));
+    let image_size = doc.image().map(|b| (b.image.width, b.image.height));
     for item in &doc.items {
+        let size = if doc.pdf().is_some() { rep.pages.get(item.page).copied() } else { image_size };
         *rep.counts.entry(item.m.rule_id.to_string()).or_default() += 1;
         if item.m.rule_id == UNREAD_RULE {
             rep.unread += 1;
@@ -141,10 +176,11 @@ fn process(path: &Path, out_dir: &Path, registry: &Registry) -> FileReport {
             None => format!("\"range\":[{},{}]", item.m.range.start, item.m.range.end),
         };
         rep.detections.push(format!(
-            "{{\"rule\":{},\"kind\":{},\"confidence\":\"{conf}\",\"checked\":{},{location}}}",
+            "{{\"rule\":{},\"kind\":{},\"confidence\":\"{conf}\",\"checked\":{},\"page\":{},{location}}}",
             json_str(item.m.rule_id),
             json_str(item.m.kind),
-            item.checked
+            item.checked,
+            item.page
         ));
     }
     rep
@@ -168,7 +204,7 @@ fn write_reports(out_dir: &Path, reports: &[FileReport]) -> Result<(), String> {
         let _ = writeln!(
             j,
             "{{\"file\":{},\"kind\":\"{}\",\"error\":{},\"millis\":{},\"language\":{},\"counts\":{{{}}},\
-             \"low_confidence\":{},\"unread\":{},\"detections\":[{}]}}{}",
+             \"low_confidence\":{},\"unread\":{},\"dpi\":{},\"pages\":[{}],\"page_errors\":{},\"detections\":[{}]}}{}",
             json_str(&r.file),
             r.kind,
             r.error.as_deref().map_or("null".into(), json_str),
@@ -177,6 +213,9 @@ fn write_reports(out_dir: &Path, reports: &[FileReport]) -> Result<(), String> {
             counts.join(","),
             r.low_confidence,
             r.unread,
+            analyse::ANALYSIS_DPI,
+            r.pages.iter().map(|(w, h)| format!("[{w},{h}]")).collect::<Vec<_>>().join(","),
+            r.page_errors,
             r.detections.join(","),
             if i + 1 < reports.len() { "," } else { "" }
         );

@@ -4,6 +4,7 @@
 //! testable (detectors, masking, redaction, file decoding). Platform specific
 //! code lives behind `platform`.
 
+pub mod analyse;
 #[cfg(feature = "harness")]
 pub mod batch;
 pub mod detect;

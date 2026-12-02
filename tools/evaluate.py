@@ -6,7 +6,9 @@ Usage:  python tools/evaluate.py <in_dir> <out_dir>
 
 For every fake secret:
 - redacted: covered by what ivred burns/redacts by default (checked items).
-  Text: every byte of the secret. Images: >= 90% of the secret's box.
+  Text: every byte of the secret. Images and PDFs: >= 90% of the secret's
+  box (PDF truth boxes, in points from the top-left of the unrotated page,
+  are mapped onto the page image ivred reports, rotation included).
 - flagged:  touched by any detection, including unchecked low-confidence
   matches and unread-text areas (the user sees it and can tick it).
 - missed:   neither. Every missed secret is listed with its file name.
@@ -36,16 +38,45 @@ def coverage_boxes(bbox, boxes):
     x0, y0, x1, y1 = int(x), int(y), int(x + w + 0.999), int(y + h + 0.999)
     if x1 <= x0 or y1 <= y0:
         return 0.0
+    boxes = [b for b in boxes if b[0] < x1 and b[0] + b[2] > x0 and b[1] < y1 and b[1] + b[3] > y0]
+    if not boxes:
+        return 0.0
+    # Sampled on a grid of at most ~4000 points (every pixel for small boxes).
+    step = max(1, int(((x1 - x0) * (y1 - y0) / 4000) ** 0.5))
     hit = total = 0
-    for py in range(y0, y1):
-        for px in range(x0, x1):
+    for py in range(y0, y1, step):
+        for px in range(x0, x1, step):
             total += 1
             if any(bx <= px < bx + bw and by <= py < by + bh for bx, by, bw, bh in boxes):
                 hit += 1
     return hit / total
 
 
-def condition_tags(truth):
+def pdf_box(truth, secret, dpi):
+    """Truth box (points, top-left of the unrotated page) in page-image pixels."""
+    page = truth["pages"][secret["page"]]
+    w, h, rot = page["width"], page["height"], page["rotate"] % 360
+    x, y, bw, bh = secret["bbox"]
+    s = dpi / 72.0
+    corners = [(x, y), (x + bw, y + bh)]
+    if rot == 90:
+        corners = [(h - cy, cx) for cx, cy in corners]
+    elif rot == 180:
+        corners = [(w - cx, h - cy) for cx, cy in corners]
+    elif rot == 270:
+        corners = [(cy, w - cx) for cx, cy in corners]
+    (ax, ay), (bx, by) = corners
+    return [min(ax, bx) * s, min(ay, by) * s, abs(bx - ax) * s, abs(by - ay) * s]
+
+
+def condition_tags(truth, secret=None):
+    if truth["kind"] == "pdf":
+        tags = ["[all PDFs]", f"pdf:{truth['pdf_type']}"]
+        if secret is not None:
+            tags.append(f"layer:{secret.get('layer', '?')}")
+        if any(p["rotate"] for p in truth["pages"]):
+            tags.append("rotated page")
+        return tags + truth.get("conditions", [])
     tags = ["[all images]" if truth["kind"] == "image" else "[all text files]"]
     for c in truth.get("conditions", []):
         key = c.split(":")[0]
@@ -74,10 +105,17 @@ def main():
     missed, partial = [], []
     unmatched = defaultdict(int)
     ms_images = []
+    # Password-protected PDFs are out of scope (ivred refuses them with a
+    # message); they are counted apart instead of as misses.
+    unsupported = {"files": 0, "secrets": 0}
 
     for tpath in sorted(in_dir.glob("*.truth.json")):
         truth = json.loads(tpath.read_text("utf-8"))
         rep = by_file.get(truth["file"])
+        if rep is not None and rep["error"] and truth.get("pdf_type") == "encrypted":
+            unsupported["files"] += 1
+            unsupported["secrets"] += len(truth["secrets"])
+            continue
         if rep is None or rep["error"]:
             err = "not processed" if rep is None else rep["error"]
             for s in truth["secrets"]:
@@ -98,14 +136,19 @@ def main():
                 touches = [i for i, d in enumerate(dets)
                            if coverage_ranges(s["start"], s["end"], [tuple(d["range"])]) >= FLAG_TOUCH]
             else:
-                checked = [b for d in dets if d["checked"] for b in d["boxes"]]
-                red = coverage_boxes(s["bbox"], checked)
+                bbox, on_page = s["bbox"], lambda d: True
+                if truth["kind"] == "pdf":
+                    bbox = pdf_box(truth, s, rep["dpi"])
+                    on_page = lambda d: d["page"] == s["page"]  # noqa: E731
+                checked = [b for d in dets if d["checked"] and on_page(d) for b in d["boxes"]]
+                red = coverage_boxes(bbox, checked)
                 is_red = red >= IMAGE_COVERED
-                touches = [i for i, d in enumerate(dets) if coverage_boxes(s["bbox"], d["boxes"]) >= FLAG_TOUCH]
+                touches = [i for i, d in enumerate(dets)
+                           if on_page(d) and coverage_boxes(bbox, d["boxes"]) >= FLAG_TOUCH]
             for i in touches:
                 used[i] = True
             is_flag = is_red or bool(touches)
-            buckets = [stats[cat]] + [cond_stats[t] for t in condition_tags(truth)]
+            buckets = [stats[cat]] + [cond_stats[t] for t in condition_tags(truth, s)]
             if cat == "api_keys":
                 buckets.append(kind_stats[s.get("kind", "?")])
             for bucket in buckets:
@@ -130,6 +173,9 @@ def main():
     lines = ["# ivred recall on synthetic data", "",
              f"{total['total']} fake secrets. **Redacted by default: {pct(total['redacted'], total['total'])}**, "
              f"flagged for review (incl. low-confidence / unread areas): {pct(total['flagged'], total['total'])}.", ""]
+    if unsupported["files"]:
+        lines += [f"Not counted: {unsupported['files']} password-protected PDFs with {unsupported['secrets']} "
+                  "secrets (not supported; ivred refuses them with a message).", ""]
     if ms_images:
         ms_images.sort()
         lines += [f"OCR time per image: median {ms_images[len(ms_images) // 2]} ms, max {ms_images[-1]} ms.", ""]

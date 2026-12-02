@@ -206,6 +206,7 @@ impl IvredApp {
                 Ok(bytes) => self.set_image_doc(ctx, name, &bytes),
                 Err(e) => self.error = Some(e),
             },
+            Some(FileKind::Pdf) => self.error = Some("PDFs can't be opened in this build yet.".into()),
             None => self.error = Some(format!("Unsupported file type: {name}")),
         }
         if self.error.is_none() {

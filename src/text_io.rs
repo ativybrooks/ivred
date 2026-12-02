@@ -12,6 +12,7 @@ pub const MAX_TEXT_BYTES: u64 = 32 * 1024 * 1024;
 pub enum FileKind {
     Text,
     Image,
+    Pdf,
 }
 
 pub fn kind_of(path: &Path) -> Option<FileKind> {
@@ -20,6 +21,8 @@ pub fn kind_of(path: &Path) -> Option<FileKind> {
         Some(FileKind::Text)
     } else if ["png", "jpg", "jpeg", "webp", "bmp"].contains(&ext.as_str()) {
         Some(FileKind::Image)
+    } else if ext == "pdf" {
+        Some(FileKind::Pdf)
     } else {
         None
     }
