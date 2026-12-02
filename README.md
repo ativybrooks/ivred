@@ -262,6 +262,17 @@ others; treat these numbers as a regression baseline, not a guarantee.
   copy of displayed text and the preview texture; image decoders, the
   Windows OCR engine and the clipboard make internal copies. These are freed
   but not zeroed. Closing ivred releases all of them.
+- **PDFium's memory (PDFs).** PDFs are read by PDFium (`pdfium.dll`, the
+  PDF engine from Chromium), which keeps its own internal copies of an open
+  document. ivred can't wipe those; they're freed when the PDF is closed
+  and released entirely when ivred exits. Every copy ivred itself makes
+  (text, rendered pages) is zeroed.
+- **PDFium updates arrive as ivred releases.** ivred loads only the exact
+  `pdfium.dll` it was tested with (checked by SHA-256 before loading, from
+  its own folder only), so a newer `pdfium.dll` can't be dropped in. Fixes
+  to PDFium reach you as a new ivred release. If `pdfium.dll` is missing or
+  doesn't match, PDF support is switched off with a message; images and text
+  files keep working.
 - **Windows remembers dialog folders.** The Open/Save dialogs may remember
   the last folder used (a Windows feature outside ivred's control).
 - **Unsigned exe.** Windows SmartScreen warns on first run; see
@@ -279,10 +290,14 @@ others; treat these numbers as a regression baseline, not a guarantee.
 Requirements: Windows 10/11, [Rust](https://rustup.rs) (stable, MSVC).
 
 ```
+powershell -ExecutionPolicy Bypass -File tools\fetch_pdfium.ps1
 cargo build --release
 ```
 
-The app is `target/release/ivred.exe`. You can also pass a file:
+The first line downloads the pinned PDFium build into `vendor/pdfium` and
+checks its SHA-256 (needed for PDFs and their tests; copy
+`vendor\pdfium\bin\pdfium.dll` next to the exe to open PDFs from a release
+build). The app is `target/release/ivred.exe`. You can also pass a file:
 `ivred.exe path\to\screenshot.png`.
 
 OCR uses the languages of your Windows profile. If none has OCR installed,
@@ -325,6 +340,28 @@ settings and writes the outputs plus `report.json` and `report.html`
 (matches per category, low-confidence and unread counts; locations only,
 never matched text). `evaluate.py` compares them with the ground truth and
 lists every missed secret by file.
+
+v2 fixtures (all fake, all git-ignored):
+
+```
+.venv\Scripts\python tools\gen_synth_pdf.py      # -> test-data/synth-pdf
+.venv\Scripts\python tools\gen_synth_myinfo.py   # -> test-data/synth-myinfo
+.venv\Scripts\python tools\check_pdf_leaks.py --self-test test-data\synth-pdf
+.venv\Scripts\python tools\check_pdf_leaks.py <exported_dir> --truth test-data\synth-pdf
+```
+
+`gen_synth_pdf.py` writes text, multi-page, scanned, mixed, form and
+password-protected PDFs, with tricky cases (subset fonts, Form XObjects,
+character spacing, rotated pages) and secrets hidden where an export must
+never keep them: document info, XMP, attachments, JavaScript, annotations,
+bookmarks and an earlier incremental-update revision. `gen_synth_myinfo.py`
+writes fake "My info" profiles and documents that mention them in
+realistic variants (case, spacing, swapped names, OCR-style typos), plus
+near misses that must not match. `check_pdf_leaks.py` tries to recover every
+secret from exported PDFs the way an attacker would (pypdf text extraction,
+decoded strings and streams, raw bytes, leftover structure); `--self-test`
+first proves it finds every planted item in the original files.
+`reportlab` and `pypdf` are pinned development tools and are never shipped.
 
 `tools/make_icon.py` builds `assets/icon.ico` and `assets/icon.png` from the
 hand-written SVGs in `assets/icon/` (a 256 px master plus hand-tuned 16, 20,
