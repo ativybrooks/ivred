@@ -19,11 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use zeroize::Zeroizing;
 
-/// The PDFium build ivred is tested with (bblanchon/pdfium-binaries).
-pub const PDFIUM_VERSION: &str = "chromium/8125";
-/// SHA-256 of that build's `bin/pdfium.dll`.
-pub const PDFIUM_SHA256: &str = "4b0dec92555d69437bef0df37be630181ab3e83a6823ca264ede355a4f2ef994";
-pub const PDFIUM_DLL: &str = "pdfium.dll";
+include!("pdfium_pin.rs");
 /// Largest PDF ivred opens.
 pub const MAX_PDF_BYTES: u64 = 200 * 1024 * 1024;
 /// Largest rendered page side, in pixels (memory guard for huge pages).

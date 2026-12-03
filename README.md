@@ -393,15 +393,17 @@ others; treat these numbers as a regression baseline, not a guarantee.
 Requirements: Windows 10/11, [Rust](https://rustup.rs) (stable, MSVC).
 
 ```
-powershell -ExecutionPolicy Bypass -File tools\fetch_pdfium.ps1
 cargo build --release
 ```
 
-The first line downloads the pinned PDFium build into `vendor/pdfium` and
-checks its SHA-256 (needed for PDFs and their tests; copy
-`vendor\pdfium\bin\pdfium.dll` next to the exe to open PDFs from a release
-build). The app is `target/release/ivred.exe`. You can also pass a file:
-`ivred.exe path\to\screenshot.png`.
+The app is `target/release/ivred.exe`, with `pdfium.dll` next to it. On the
+first build, `build.rs` runs `tools\fetch_pdfium.ps1`, which downloads the
+pinned PDFium build into `vendor/pdfium` and checks the archive's SHA-256;
+every build then checks the DLL's SHA-256 against the pin in
+`src/pdfium_pin.rs` (a mismatch fails the build) and copies it next to the
+exe in `target/release` or `target/debug`. To build without downloading,
+set `IVRED_NO_PDFIUM_FETCH=1`: everything but PDFs works. You can also pass
+a file: `ivred.exe path\to\screenshot.png`.
 
 OCR uses the languages of your Windows profile. If none has OCR installed,
 ivred says so; add one under *Settings → Time & language → Language & region*

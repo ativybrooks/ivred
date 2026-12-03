@@ -39,7 +39,9 @@ if ($actual -ne $ArchiveSha256) {
 }
 Write-Host "SHA-256 OK: $actual"
 
-tar -xzf $Archive -C $Dest
+# Windows' own bsdtar: a GNU tar earlier on PATH (Git Bash) reads "C:\..."
+# as a remote host.
+& "$env:SystemRoot\System32\tar.exe" -xzf $Archive -C $Dest
 if ($LASTEXITCODE -ne 0) { throw "tar failed with exit code $LASTEXITCODE" }
 Remove-Item -Force $Archive
 
