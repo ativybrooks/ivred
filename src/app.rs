@@ -19,6 +19,7 @@ use ivred::platform::{self, CaptureProtection, FileFilter, WindowId};
 use ivred::raster::{self, PixelRect, Rgba};
 use ivred::redact::BLOCK;
 use ivred::text_io::{self, FileKind};
+use ivred::verify;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -49,19 +50,46 @@ type OcrMessage = (u64, Result<OcrPage, OcrError>);
 /// (document generation, page index, analysed page)
 type PageMessage = (u64, usize, PageResult);
 
-enum ExportMessage {
-    /// Pages done so far.
-    Progress(usize),
-    Done(Result<zeroize::Zeroizing<Vec<u8>>, String>),
+/// What an export or copy job is doing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Rendering and writing the output.
+    Writing,
+    /// The verification re-scan of the output.
+    Checking,
 }
 
+enum ExportMessage {
+    /// Stage and pages done in it so far.
+    Progress(Stage, usize),
+    Done(Result<Checked, String>),
+}
+
+/// An output that went through the verification re-scan.
+struct Checked {
+    bytes: zeroize::Zeroizing<Vec<u8>>,
+    /// Copy of an image: the image for the clipboard.
+    image: Option<Rgba>,
+    report: verify::Report,
+}
+
+/// An export (to `path`) or copy running on a worker thread.
 struct ExportJob {
     /// The document it was started for; a result for a closed one is dropped.
     gen_: u64,
     rx: mpsc::Receiver<ExportMessage>,
-    path: PathBuf,
+    what: Output,
+    path: Option<PathBuf>,
+    stage: Stage,
     done: usize,
     total: usize,
+}
+
+/// Ticked values the re-scan could still read in an output, which was then
+/// not saved or copied.
+struct Blocked {
+    what: Output,
+    findings: Vec<verify::Finding>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,8 +111,12 @@ pub struct IvredApp {
     hide_length: bool,
     /// Resolution and page-image encoding of flattened PDF exports.
     pdf_export: flatten::Options,
-    /// A PDF export running on a worker thread.
+    /// An export or copy running on a worker thread.
     export_job: Option<ExportJob>,
+    /// The last output the verification re-scan blocked, until dismissed.
+    blocked: Option<Blocked>,
+    /// Where blocked values were read, outlined on the page (page, box).
+    readable_marks: Vec<(usize, PixelRect)>,
     doc: Option<Document>,
     /// Incremented per opened document, so a late OCR result for a
     /// previous document is ignored.
@@ -136,6 +168,8 @@ impl IvredApp {
             hide_length: false,
             pdf_export: flatten::Options::default(),
             export_job: None,
+            blocked: None,
+            readable_marks: Vec::new(),
             doc: None,
             doc_gen: 0,
             ocr_rx: None,
@@ -170,6 +204,8 @@ impl IvredApp {
         self.ocr_rx = None;
         self.page_rx = None; // the worker stops at its next page
         self.export_job = None; // its result is dropped (and wiped) unsaved
+        self.blocked = None;
+        self.readable_marks.clear();
         self.scroll_to = None;
         self.drag_from = None;
         self.doc_gen += 1;
@@ -345,7 +381,7 @@ impl IvredApp {
         match &self.doc {
             None => Err("Open a file or paste something first"),
             Some(d) if d.analysing() => Err("Waiting for text recognition to finish"),
-            Some(_) if self.export_job.is_some() => Err("Exporting…"),
+            Some(_) if self.export_job.is_some() => Err("Wait for the current export or copy to finish"),
             Some(d) if d.pdf().is_some_and(|b| b.pages.iter().any(|p| matches!(p.state, PageState::Failed(_)))) => {
                 Err("A page couldn't be read, so this PDF can't be exported safely")
             }
@@ -383,6 +419,7 @@ impl IvredApp {
         if ready.is_err() {
             return;
         }
+        self.readable_marks.clear();
         if self.unchecked_unread() > 0 {
             self.confirm_unread = Some(what);
             return;
@@ -393,7 +430,7 @@ impl IvredApp {
     fn run(&mut self, ctx: &egui::Context, what: Output) {
         match what {
             Output::Export => self.export(ctx),
-            Output::Copy => self.copy(),
+            Output::Copy => self.copy(ctx),
         }
     }
 
@@ -468,6 +505,7 @@ impl IvredApp {
         };
         let format = formats.get(index).copied().unwrap_or(preferred);
 
+        let needles = verify::needles(doc);
         if let Some(body) = doc.pdf() {
             let pages: Vec<flatten::PageBoxes> = (0..body.pages.len())
                 .map(|i| flatten::PageBoxes {
@@ -475,20 +513,32 @@ impl IvredApp {
                     size: body.pages[i].size.unwrap_or((1, 1)),
                 })
                 .collect();
-            return self.start_pdf_export(ctx, body.bytes.clone(), pages, path);
+            let (bytes, options, pad, total) = (body.bytes.clone(), self.pdf_export, self.padding, pages.len());
+            return self.start_job(ctx, Output::Export, Some(path), total, move |progress| {
+                let out = flatten::flatten(&bytes, &pages, pad, options, |n| progress(Stage::Writing, n))
+                    .map_err(|e| e.to_string())?;
+                drop(bytes);
+                let report = verify::check_pdf(&out, &needles, platform::ocr, |n| progress(Stage::Checking, n))
+                    .map_err(|e| e.to_string())?;
+                Ok(Checked { bytes: out, image: None, report })
+            });
         }
-        let bytes = match doc.image() {
-            Some(_) => match self.burned_image(doc).map(|img| export::encode_image(&img, format)) {
-                Some(Ok(b)) => b,
-                Some(Err(e)) => return self.error = Some(e),
-                None => return,
-            },
-            None => match doc.redacted_text() {
-                Some(t) => zeroize::Zeroizing::new(t.as_bytes().to_vec()),
-                None => return,
-            },
-        };
-        self.save(&path, &bytes, "");
+        if doc.image().is_some() {
+            let Some(burned) = self.burned_image(doc) else { return };
+            return self.start_job(ctx, Output::Export, Some(path), 1, move |progress| {
+                let bytes = export::encode_image(&burned, format)?;
+                drop(burned);
+                progress(Stage::Writing, 1);
+                // The file as written (JPEG and WebP are lossy) is what's checked.
+                let written = raster::decode_image(&bytes)?;
+                let report = verify::check_image(&written, &needles, platform::ocr).map_err(|e| e.to_string())?;
+                Ok(Checked { bytes, image: None, report })
+            });
+        }
+        let Some(text) = doc.redacted_text() else { return };
+        let report = verify::Report { findings: verify::check_text(&text, &needles), ocr_checked: true };
+        let bytes = zeroize::Zeroizing::new(text.as_bytes().to_vec());
+        self.finish(Output::Export, Some(path), Checked { bytes, image: None, report });
     }
 
     /// Writes an export (never over the original) and reports it.
@@ -504,26 +554,28 @@ impl IvredApp {
         }
     }
 
-    /// Flattens the PDF on a worker thread; [`Self::poll_export`] saves it.
-    fn start_pdf_export(
+    /// Runs `work` (write the output, then check it) on a worker thread;
+    /// [`Self::poll_export`] saves or copies the result.
+    fn start_job(
         &mut self,
         ctx: &egui::Context,
-        bytes: zeroize::Zeroizing<Vec<u8>>,
-        pages: Vec<flatten::PageBoxes>,
-        path: PathBuf,
+        what: Output,
+        path: Option<PathBuf>,
+        total: usize,
+        work: impl FnOnce(&dyn Fn(Stage, usize)) -> Result<Checked, String> + Send + 'static,
     ) {
         let (tx, rx) = mpsc::channel();
-        let (options, pad, repaint, total) = (self.pdf_export, self.padding, ctx.clone(), pages.len());
+        let repaint = ctx.clone();
         std::thread::spawn(move || {
-            let result = flatten::flatten(&bytes, &pages, pad, options, |done| {
-                let _ = tx.send(ExportMessage::Progress(done));
+            let progress = |stage, n| {
+                let _ = tx.send(ExportMessage::Progress(stage, n));
                 repaint.request_repaint();
-            });
-            drop(bytes);
-            let _ = tx.send(ExportMessage::Done(result.map_err(|e| e.to_string())));
+            };
+            let result = work(&progress);
+            let _ = tx.send(ExportMessage::Done(result));
             repaint.request_repaint();
         });
-        self.export_job = Some(ExportJob { gen_: self.doc_gen, rx, path, done: 0, total });
+        self.export_job = Some(ExportJob { gen_: self.doc_gen, rx, what, path, stage: Stage::Writing, done: 0, total });
         self.info = None;
     }
 
@@ -532,7 +584,7 @@ impl IvredApp {
         let mut finished = None;
         while let Ok(msg) = job.rx.try_recv() {
             match msg {
-                ExportMessage::Progress(n) => job.done = n,
+                ExportMessage::Progress(stage, n) => (job.stage, job.done) = (stage, n),
                 ExportMessage::Done(r) => finished = Some(r),
             }
         }
@@ -542,11 +594,96 @@ impl IvredApp {
             return;
         }
         match result {
-            Ok(bytes) => {
-                let size = bytes.len() as f64 / 1_048_576.0;
-                self.save(&job.path, &bytes, &format!(" ({} pages, {size:.1} MB)", job.total));
-            }
+            Ok(checked) => self.finish(job.what, job.path, checked),
             Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// Saves or copies a checked output, or blocks it when ticked values
+    /// are still readable in it.
+    fn finish(&mut self, what: Output, path: Option<PathBuf>, checked: Checked) {
+        let Checked { bytes, image, report } = checked;
+        if !report.findings.is_empty() {
+            self.readable_marks = report.findings.iter().filter_map(|f| f.rect.map(|r| (f.page, r))).collect();
+            self.blocked = Some(Blocked { what, findings: report.findings });
+            self.info = None;
+            return;
+        }
+        let unchecked = if report.ocr_checked { "" } else { " (not OCR-checked: no OCR language installed)" };
+        match (what, path) {
+            (Output::Export, Some(path)) => {
+                let pages = self.doc.as_ref().and_then(Document::pdf).map(|b| b.pages.len());
+                let size = match pages {
+                    Some(n) => format!(" ({n} pages, {:.1} MB)", bytes.len() as f64 / 1_048_576.0),
+                    None => String::new(),
+                };
+                self.save(&path, &bytes, &format!("{size}{unchecked}"));
+            }
+            (Output::Copy, _) => {
+                let Some(doc) = &self.doc else { return };
+                let result = match &image {
+                    Some(img) => platform::copy_image(self.hwnd, &bytes, img),
+                    None => platform::copy_text(self.hwnd, std::str::from_utf8(&bytes).unwrap_or_default()),
+                };
+                match result {
+                    Ok(()) => {
+                        self.info =
+                            Some(format!("Copied, kept out of clipboard history{unchecked}{}", Self::unread_note(doc)));
+                        self.error = None;
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+            }
+            (Output::Export, None) => {}
+        }
+    }
+
+    /// The "still readable" dialog after a blocked export or copy.
+    fn blocked_dialog(&mut self, ctx: &egui::Context) {
+        let Some(blocked) = &self.blocked else { return };
+        let Some(doc) = &self.doc else { return };
+        let (verb, done) = match blocked.what {
+            Output::Export => ("export", "saved"),
+            Output::Copy => ("copy", "copied"),
+        };
+        let mut close = false;
+        let mut jump: Option<(usize, PixelRect)> = None;
+        let modal = egui::Modal::new(egui::Id::unique("blocked")).show(ctx, |ui| {
+            ui.set_max_width(440.0);
+            ui.heading(format!("{} item(s) still readable", blocked.findings.len()));
+            ui.label(format!(
+                "The {verb} was checked before it was {done}, and these ticked values can still be read in \
+                 it, so nothing was {done}. Cover each one with a box (they're outlined in red) and try again."
+            ));
+            ui.add_space(6.0);
+            ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for f in &blocked.findings {
+                    let Some(item) = doc.items.get(f.item) else { continue };
+                    let rule =
+                        self.registry.rules().iter().find(|r| r.id() == item.m.rule_id).map_or("", |r| r.label());
+                    let page = doc.pdf().map(|_| format!(", page {}", f.page + 1)).unwrap_or_default();
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{rule}: {}", item.m.masked)).monospace());
+                        ui.weak(format!("{}{page}", f.found_in.label()));
+                        if let Some(r) = f.rect
+                            && ui.small_button("Show").clicked()
+                        {
+                            jump = Some((f.page, r));
+                        }
+                    });
+                }
+            });
+            ui.add_space(8.0);
+            close = ui.button("Close").clicked();
+        });
+        if close || modal.should_close() || jump.is_some() {
+            self.blocked = None;
+        }
+        if let Some((page, r)) = jump {
+            if self.doc.as_ref().is_some_and(|d| d.current_page() != page) {
+                self.show_page(ctx, page);
+            }
+            self.scroll_to = Some(r);
         }
     }
 
@@ -564,30 +701,25 @@ impl IvredApp {
         platform::pick_save_file(self.hwnd, filters, selected, folder, name)
     }
 
-    fn copy(&mut self) {
+    fn copy(&mut self, ctx: &egui::Context) {
         if self.copy_ready().is_err() {
             return;
         }
         let Some(doc) = &self.doc else { return };
-        let result = match doc.image() {
-            Some(_) => match self.burned_image(doc) {
-                Some(img) => {
-                    export::encode_image(&img, Format::Png).and_then(|png| platform::copy_image(self.hwnd, &png, &img))
-                }
-                None => return,
-            },
-            None => match doc.redacted_text() {
-                Some(t) => platform::copy_text(self.hwnd, &t),
-                None => return,
-            },
-        };
-        match result {
-            Ok(()) => {
-                self.info = Some(format!("Copied, kept out of clipboard history{}", Self::unread_note(doc)));
-                self.error = None;
-            }
-            Err(e) => self.error = Some(e),
+        let needles = verify::needles(doc);
+        if doc.image().is_some() {
+            let Some(burned) = self.burned_image(doc) else { return };
+            return self.start_job(ctx, Output::Copy, None, 1, move |progress| {
+                let png = export::encode_image(&burned, Format::Png)?;
+                progress(Stage::Writing, 1);
+                let report = verify::check_image(&burned, &needles, platform::ocr).map_err(|e| e.to_string())?;
+                Ok(Checked { bytes: png, image: Some(burned), report })
+            });
         }
+        let Some(text) = doc.redacted_text() else { return };
+        let report = verify::Report { findings: verify::check_text(&text, &needles), ocr_checked: true };
+        let bytes = zeroize::Zeroizing::new(text.as_bytes().to_vec());
+        self.finish(Output::Copy, None, Checked { bytes, image: None, report });
     }
 
     fn open_dialog(&mut self, ctx: &egui::Context) {
@@ -1011,6 +1143,7 @@ impl IvredApp {
             hide_length,
             drag_from,
             scroll_to,
+            readable_marks,
             ..
         } = self
         else {
@@ -1069,6 +1202,10 @@ impl IvredApp {
             }
             for b in doc.manual() {
                 painter.rect_filled(burn_rect(b), 0.0, Color32::BLACK);
+            }
+            // Where a blocked export could still read a ticked value.
+            for (_, b) in readable_marks.iter().filter(|(p, _)| *p == page) {
+                painter.rect_stroke(burn_rect(b), 0.0, Stroke::new(3.0, ERROR_TEXT), StrokeKind::Outside);
             }
 
             // Draw a new box by dragging.
@@ -1153,7 +1290,14 @@ impl IvredApp {
         ui.horizontal(|ui| {
             if let Some(job) = &self.export_job {
                 ui.spinner();
-                ui.label(format!("Exporting page {} of {}…", (job.done + 1).min(job.total), job.total));
+                let n = (job.done + 1).min(job.total);
+                let pages = self.doc.as_ref().and_then(Document::pdf).is_some();
+                ui.label(match (job.stage, pages) {
+                    (Stage::Writing, true) => format!("Exporting page {n} of {}…", job.total),
+                    (Stage::Checking, true) => format!("Checking the export: page {n} of {}…", job.total),
+                    (Stage::Writing, false) => "Preparing…".to_string(),
+                    (Stage::Checking, false) => "Checking that nothing ticked is still readable…".to_string(),
+                });
             } else if let Some(err) = &self.error {
                 ui.colored_label(ERROR_TEXT, err);
                 if ui.small_button("Dismiss").clicked() {
@@ -1358,6 +1502,7 @@ impl eframe::App for IvredApp {
 
         self.settings_window(&ctx);
         self.unread_dialog(&ctx);
+        self.blocked_dialog(&ctx);
         self.drop_overlay(&ctx);
 
         #[cfg(feature = "harness")]

@@ -14,6 +14,7 @@ use crate::export::{self, Format};
 use crate::flatten;
 use crate::raster;
 use crate::text_io::{self, FileKind};
+use crate::verify;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -70,6 +71,11 @@ struct FileReport {
     /// PDFs: size of the exported file and the time the export took.
     output_bytes: usize,
     export_millis: u128,
+    /// Verification re-scan of the output: ticked values still readable
+    /// (the output is then not written), its time, and whether OCR ran.
+    still_readable: usize,
+    verify_millis: u128,
+    verify_ocr: bool,
 }
 
 fn json_str(s: &str) -> String {
@@ -96,6 +102,14 @@ fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+/// Records a verification; true when the output may be written.
+fn checked(rep: &mut FileReport, report: &verify::Report, started: Instant) -> bool {
+    rep.still_readable = report.findings.len();
+    rep.verify_millis = started.elapsed().as_millis();
+    rep.verify_ocr = report.ocr_checked;
+    report.findings.is_empty()
+}
+
 fn process(path: &Path, out_dir: &Path, registry: &Registry, settings: Settings) -> FileReport {
     let file = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let start = Instant::now();
@@ -113,6 +127,9 @@ fn process(path: &Path, out_dir: &Path, registry: &Registry, settings: Settings)
         page_errors: 0,
         output_bytes: 0,
         export_millis: 0,
+        still_readable: 0,
+        verify_millis: 0,
+        verify_ocr: false,
     };
     let result = (|| -> Result<Document, String> {
         match text_io::kind_of(path) {
@@ -120,9 +137,14 @@ fn process(path: &Path, out_dir: &Path, registry: &Registry, settings: Settings)
                 let text = text_io::decode_text(&text_io::read_file(path, text_io::MAX_TEXT_BYTES)?)?;
                 let doc = Document::from_text(file.clone(), text, registry, |_| true);
                 let out = doc.redacted_text().unwrap_or_default();
-                let name = export::suggested_name(&file, Format::Txt);
-                let name = Path::new(&name).with_extension(path.extension().unwrap_or_default());
-                std::fs::write(out_dir.join(name), out.as_bytes()).map_err(|e| e.to_string())?;
+                let t = Instant::now();
+                let report =
+                    verify::Report { findings: verify::check_text(&out, &verify::needles(&doc)), ocr_checked: true };
+                if checked(&mut rep, &report, t) {
+                    let name = export::suggested_name(&file, Format::Txt);
+                    let name = Path::new(&name).with_extension(path.extension().unwrap_or_default());
+                    std::fs::write(out_dir.join(name), out.as_bytes()).map_err(|e| e.to_string())?;
+                }
                 Ok(doc)
             }
             Some(FileKind::Image) => {
@@ -141,8 +163,14 @@ fn process(path: &Path, out_dir: &Path, registry: &Registry, settings: Settings)
                 let img = doc.image().expect("image document");
                 let burned = export::burn_boxes(&img.image, &doc.redaction_boxes(settings.hide_length), PADDING);
                 let encoded = export::encode_image(&burned, format)?;
-                std::fs::write(out_dir.join(export::suggested_name(&file, format)), &*encoded)
+                let t = Instant::now();
+                let written = raster::decode_image(&encoded)?;
+                let report = verify::check_image(&written, &verify::needles(&doc), crate::platform::ocr)
                     .map_err(|e| e.to_string())?;
+                if checked(&mut rep, &report, t) {
+                    std::fs::write(out_dir.join(export::suggested_name(&file, format)), &*encoded)
+                        .map_err(|e| e.to_string())?;
+                }
                 Ok(doc)
             }
             Some(FileKind::Pdf) => {
@@ -181,10 +209,15 @@ fn process(path: &Path, out_dir: &Path, registry: &Registry, settings: Settings)
                         .collect();
                     let out = flatten::flatten(&body.bytes, &boxes, PADDING, settings.flatten, |_| ())
                         .map_err(|e| e.to_string())?;
-                    std::fs::write(out_dir.join(export::suggested_name(&file, Format::Pdf)), &*out)
-                        .map_err(|e| e.to_string())?;
                     rep.output_bytes = out.len();
                     rep.export_millis = export_start.elapsed().as_millis();
+                    let t = Instant::now();
+                    let report = verify::check_pdf(&out, &verify::needles(&doc), crate::platform::ocr, |_| ())
+                        .map_err(|e| e.to_string())?;
+                    if checked(&mut rep, &report, t) {
+                        std::fs::write(out_dir.join(export::suggested_name(&file, Format::Pdf)), &*out)
+                            .map_err(|e| e.to_string())?;
+                    }
                 }
                 Ok(doc)
             }
@@ -256,7 +289,7 @@ fn write_reports(out_dir: &Path, reports: &[FileReport]) -> Result<(), String> {
         let _ = writeln!(
             j,
             "{{\"file\":{},\"kind\":\"{}\",\"error\":{},\"millis\":{},\"language\":{},\"counts\":{{{}}},\
-             \"low_confidence\":{},\"unread\":{},\"dpi\":{},\"pages\":[{}],\"page_errors\":{},             \"output_bytes\":{},\"export_millis\":{},\"detections\":[{}]}}{}",
+             \"low_confidence\":{},\"unread\":{},\"dpi\":{},\"pages\":[{}],\"page_errors\":{},             \"output_bytes\":{},\"export_millis\":{},\"still_readable\":{},\"verify_millis\":{},             \"verify_ocr\":{},\"detections\":[{}]}}{}",
             json_str(&r.file),
             r.kind,
             r.error.as_deref().map_or("null".into(), json_str),
@@ -270,6 +303,9 @@ fn write_reports(out_dir: &Path, reports: &[FileReport]) -> Result<(), String> {
             r.page_errors,
             r.output_bytes,
             r.export_millis,
+            r.still_readable,
+            r.verify_millis,
+            r.verify_ocr,
             r.detections.join(","),
             if i + 1 < reports.len() { "," } else { "" }
         );
@@ -350,8 +386,9 @@ pub fn run(in_dir: &Path, out_dir: &Path, settings: Settings) -> Result<String, 
         results.into_inner().expect("no panics while locked").into_iter().flatten().collect();
     write_reports(out_dir, &reports)?;
     let errors = reports.iter().filter(|r| r.error.is_some()).count();
+    let blocked = reports.iter().filter(|r| r.still_readable > 0).count();
     Ok(format!(
-        "{} files processed in {:.1} s ({errors} errors). Reports: {}",
+        "{} files processed in {:.1} s ({errors} errors, {blocked} outputs blocked by verification). Reports: {}",
         reports.len(),
         started.elapsed().as_secs_f32(),
         out_dir.join("report.html").display()
