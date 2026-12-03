@@ -18,7 +18,7 @@ My info at all:
 
 Usage:
   python tools/eval_myinfo.py [--corpus test-data/synth-myinfo] [--clean DIR ...]
-      [--exe target/agent/release/ivred.exe] [--out test-data/myinfo-eval]
+      [--exe target/agent/release/ivred.exe] [--out test-data/myinfo-eval] [--jobs N]
 
 Writes <out>/myinfo_eval.md and prints it. Build first with
 `cargo build --release --features harness`.
@@ -37,8 +37,9 @@ from evaluate import coverage_boxes, coverage_ranges, pdf_box  # noqa: E402
 COVERED = 0.9
 
 
-def run(exe, in_dir, out_dir, tsv):
-    subprocess.run([str(exe), "--batch", str(in_dir), str(out_dir), "--myinfo", str(tsv)],
+def run(exe, in_dir, out_dir, tsv, jobs):
+    extra = ["--jobs", str(jobs)] if jobs else []
+    subprocess.run([str(exe), "--batch", str(in_dir), str(out_dir), "--myinfo", str(tsv), *extra],
                    check=True, capture_output=True)
     return {f["file"]: f for f in json.loads((out_dir / "report.json").read_text("utf-8"))["files"]}
 
@@ -68,6 +69,7 @@ def main():
     ap.add_argument("--clean", type=Path, nargs="*", default=[])
     ap.add_argument("--exe", type=Path, default=Path("target/agent/release/ivred.exe"))
     ap.add_argument("--out", type=Path, default=Path("test-data/myinfo-eval"))
+    ap.add_argument("--jobs", type=int, help="files ivred processes at once (fewer use less memory)")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
@@ -82,7 +84,7 @@ def main():
         n = prof["profile"]
         tsv = args.out / f"profile_{n}.tsv"
         tsv.write_text("".join(f"{e['label']}\t{e['value']}\n" for e in prof["entries"]), "utf-8")
-        reports = run(args.exe, args.corpus, args.out / f"profile_{n}", tsv)
+        reports = run(args.exe, args.corpus, args.out / f"profile_{n}", tsv, args.jobs)
         for truth in truths:
             rep = reports[truth["file"]]
             if rep["error"]:
@@ -111,7 +113,7 @@ def main():
                 if any(touches(d) for d in mine):
                     near_fp.append((truth["file"], neg["why"], neg["value"]))
         for d in args.clean:
-            reports = run(args.exe, d, args.out / f"clean_{d.name}_{n}", tsv)
+            reports = run(args.exe, d, args.out / f"clean_{d.name}_{n}", tsv, args.jobs)
             for rep in reports.values():
                 hits = sum(1 for x in rep["detections"] if x["rule"] == "myinfo")
                 c = clean[d.name]

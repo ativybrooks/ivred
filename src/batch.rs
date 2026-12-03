@@ -33,6 +33,9 @@ pub struct Settings {
     /// Pages OCR'd at once by a PDF's verification. Files already run in
     /// parallel, so 1 by default; the app uses [`verify::ocr_threads`].
     pub verify_threads: usize,
+    /// Files processed at once (`--jobs N`); default: one per logical CPU,
+    /// at most 8. Each holds its own page images and OCR engine.
+    pub jobs: Option<usize>,
     /// "My info" values to detect, read from a file of `label<TAB>value`
     /// lines (`--myinfo FILE`; the harness writes fake ones).
     pub my_info: Vec<(String, String)>,
@@ -40,13 +43,19 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { flatten: flatten::Options::default(), hide_length: false, verify_threads: 1, my_info: Vec::new() }
+        Self {
+            flatten: flatten::Options::default(),
+            hide_length: false,
+            verify_threads: 1,
+            jobs: None,
+            my_info: Vec::new(),
+        }
     }
 }
 
 impl Settings {
     /// `--dpi N`, `--jpeg` or `--lossless` (default: smaller per page), `--hide-length`,
-    /// `--verify-threads N`, `--myinfo FILE`.
+    /// `--verify-threads N`, `--jobs N`, `--myinfo FILE`.
     pub fn from_args(args: &[String]) -> Result<Self, String> {
         let mut s = Self::default();
         let mut it = args.iter();
@@ -67,6 +76,10 @@ impl Settings {
                         .filter_map(|l| l.split_once('\t'))
                         .map(|(label, value)| (label.to_string(), value.to_string()))
                         .collect();
+                }
+                "--jobs" => {
+                    let n = it.next().and_then(|v| v.parse().ok()).filter(|n| (1..=64).contains(n));
+                    s.jobs = Some(n.ok_or("--jobs takes a number from 1 to 64")?);
                 }
                 "--verify-threads" => {
                     let n = it.next().and_then(|v| v.parse().ok()).filter(|n| (1..=64).contains(n));
@@ -203,16 +216,15 @@ fn process(path: &Path, out_dir: &Path, registry: &Registry, settings: &Settings
                 rep.kind = "pdf";
                 let bytes = text_io::read_file(path, crate::pdf::MAX_PDF_BYTES)?;
                 let pages = crate::pdf::page_count(&bytes).map_err(|e| e.to_string())?;
-                let mut results = Vec::with_capacity(pages);
-                analyse::pdf_pages(&bytes, |_, r| {
-                    results.push(r);
+                // Each page is stored as it arrives, like the app does, so
+                // only one page image is held at a time.
+                let mut doc = Document::from_pdf(file.clone(), bytes.clone(), pages);
+                analyse::pdf_pages(&bytes, |i, r| {
+                    doc.set_page_scan(i, r, registry, |_| true);
                     true
                 })
                 .map_err(|e| e.to_string())?;
-                let mut doc = Document::from_pdf(file.clone(), bytes, pages);
-                for (i, r) in results.into_iter().enumerate() {
-                    doc.set_page_scan(i, r, registry, |_| true);
-                }
+                drop(bytes);
                 for p in &doc.pdf().expect("pdf document").pages {
                     rep.pages.push(p.size.unwrap_or((0, 0)));
                     match &p.state {
@@ -400,7 +412,7 @@ pub fn run(in_dir: &Path, out_dir: &Path, settings: Settings) -> Result<String, 
     let registry = Registry::with_my_info(&entries);
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<Option<FileReport>>> = Mutex::new((0..files.len()).map(|_| None).collect());
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+    let workers = settings.jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()).min(8));
     let started = Instant::now();
     std::thread::scope(|s| {
         for _ in 0..workers {
