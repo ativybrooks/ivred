@@ -88,6 +88,8 @@ rewritten from scratch (no incremental update) and stripped like (a).
 5. **Every export is checked before it's saved** (M5): text extracted
    from the output, its decoded streams, and OCR of the rendered output
    must not contain any ticked match, otherwise the export is blocked.
+   Implemented in `src/verify.rs`; images, text files and Copy are
+   checked the same way.
 
 ## Box width reveals length (both modes, and images)
 

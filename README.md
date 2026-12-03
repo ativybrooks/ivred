@@ -83,6 +83,15 @@ Nothing leaves your computer. No account, no internet, no tracking.
 - **Real redaction.** Boxes are burned into the pixels; images are re-encoded
   from raw pixels so no metadata survives (EXIF, GPS, XMP, ICC profiles, PNG
   text chunks, comments). Text is replaced with `█` characters.
+- **Every output is checked before it leaves.** Export and Copy re-scan
+  what they produced for every ticked value: the text of a text file, OCR
+  of an exported or copied image (decoded from the file as written), and
+  for PDFs the output's text, its file data and OCR of every page. If a
+  ticked value can still be read, nothing is saved or copied, and ivred
+  lists each one with its page and outlines it in red. Values are compared
+  ignoring case, spacing and the characters OCR confuses (`0`/`O`,
+  `1`/`l`/`I`, `5`/`S`, `rn`/`m`). The check costs about one more OCR pass
+  per image or page.
 - **Hidden from screen capture.** The window is excluded from screenshots,
   screen recordings and screen sharing (`WDA_EXCLUDEFROMCAPTURE`; on Windows
   older than 10 2004 it falls back to showing as a black rectangle). You can
@@ -300,6 +309,13 @@ others; treat these numbers as a regression baseline, not a guarantee.
   it. It is off by default because wider boxes can cover neighbouring text;
   the preview shows exactly what will be covered. Boxes you draw by hand and
   unread areas are kept as drawn.
+- **The output check only knows what was ticked.** It proves the ticked
+  values are gone, not that nothing else sensitive is left: a value ivred
+  never detected, an unread area you left visible, or a box you drew by
+  hand isn't searched for. It reads the output with the same Windows OCR as
+  the analysis, so text that OCR can't read at all is also beyond it.
+  Without an OCR language installed, images and PDF pages can't be checked;
+  the confirmation then says "not OCR-checked".
 - **Not detected in v1:** names, postal addresses, dates of birth, and
   high-entropy strings without a known prefix.
 - **Copies in memory we cannot wipe.** The GUI library (egui) keeps its own
