@@ -93,6 +93,14 @@ impl Registry {
         ])
     }
 
+    /// The default rules with the user's "My info" details first, so a
+    /// value that is both (an email address in My info) shows as My info.
+    pub fn with_my_info(entries: &[crate::myinfo::Entry]) -> Self {
+        let mut r = Self::with_default_rules();
+        r.rules.insert(0, Box::new(crate::myinfo::MyInfo::new(entries)));
+        r
+    }
+
     pub fn rules(&self) -> &[Box<dyn Rule>] {
         &self.rules
     }

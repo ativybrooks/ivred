@@ -33,17 +33,20 @@ pub struct Settings {
     /// Pages OCR'd at once by a PDF's verification. Files already run in
     /// parallel, so 1 by default; the app uses [`verify::ocr_threads`].
     pub verify_threads: usize,
+    /// "My info" values to detect, read from a file of `label<TAB>value`
+    /// lines (`--myinfo FILE`; the harness writes fake ones).
+    pub my_info: Vec<(String, String)>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { flatten: flatten::Options::default(), hide_length: false, verify_threads: 1 }
+        Self { flatten: flatten::Options::default(), hide_length: false, verify_threads: 1, my_info: Vec::new() }
     }
 }
 
 impl Settings {
     /// `--dpi N`, `--jpeg` or `--lossless` (default: smaller per page), `--hide-length`,
-    /// `--verify-threads N`.
+    /// `--verify-threads N`, `--myinfo FILE`.
     pub fn from_args(args: &[String]) -> Result<Self, String> {
         let mut s = Self::default();
         let mut it = args.iter();
@@ -56,6 +59,15 @@ impl Settings {
                 "--lossless" => s.flatten.images = flatten::PageImages::Lossless,
                 "--jpeg" => s.flatten.images = flatten::PageImages::Jpeg,
                 "--hide-length" => s.hide_length = true,
+                "--myinfo" => {
+                    let path = it.next().ok_or("--myinfo takes a file")?;
+                    let text = std::fs::read_to_string(path).map_err(|e| format!("Cannot read {path}: {e}"))?;
+                    s.my_info = text
+                        .lines()
+                        .filter_map(|l| l.split_once('\t'))
+                        .map(|(label, value)| (label.to_string(), value.to_string()))
+                        .collect();
+                }
                 "--verify-threads" => {
                     let n = it.next().and_then(|v| v.parse().ok()).filter(|n| (1..=64).contains(n));
                     s.verify_threads = n.ok_or("--verify-threads takes a number from 1 to 64")?;
@@ -383,7 +395,9 @@ pub fn run(in_dir: &Path, out_dir: &Path, settings: Settings) -> Result<String, 
     files.sort();
     std::fs::create_dir_all(out_dir).map_err(|e| format!("Cannot create {}: {e}", out_dir.display()))?;
 
-    let registry = Registry::with_default_rules();
+    let entries: Vec<crate::myinfo::Entry> =
+        settings.my_info.iter().map(|(l, v)| crate::myinfo::Entry::new(l, v)).collect();
+    let registry = Registry::with_my_info(&entries);
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<Option<FileReport>>> = Mutex::new((0..files.len()).map(|_| None).collect());
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);

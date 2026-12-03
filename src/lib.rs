@@ -15,6 +15,7 @@ pub mod fold;
 pub mod hide_length;
 pub mod mask;
 pub mod metadata;
+pub mod myinfo;
 pub mod ocr;
 pub mod pdf;
 pub mod platform;
