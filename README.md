@@ -164,6 +164,11 @@ secret, only masked previews such as `IT60***456`.
   are outlined in purple and listed in the panel; Export and Copy ask before
   leaving them visible. Dotted lines, underlines, table borders and specks
   are ignored.
+- **Boxes never end mid-token.** A box on OCR text covers the whole run
+  of characters without spaces around the match, so a value that OCR cut
+  short, or that a rule matched only in part, is hidden to its end (a
+  label joined to it, like `password=`, stays visible). Unread text right
+  after a detected value is taken as the rest of it and redacted too.
 
 </details>
 

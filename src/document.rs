@@ -344,6 +344,15 @@ pub fn burned_box(item: &Item, b: PixelRect, ctx: Option<&LengthContext>) -> Pix
     }
 }
 
+/// How far (in line heights) unread text may sit from a detected value and
+/// still be taken as the rest of it: about one character. A token cut off by
+/// OCR counts; so does unread text after a single space, which is redacted
+/// too rather than risk leaving part of the value visible.
+const CONTINUES_GAP: f32 = 0.5;
+
+/// Kind of an unread area redacted because it continues a detected value.
+pub const UNREAD_CONTINUES_KIND: &str = "Unread text continuing a detected value";
+
 fn new_item(m: Match, boxes: Vec<PixelRect>, text_idx: usize, page: usize) -> Item {
     Item { checked: m.confidence == Confidence::High, m, boxes, text_idx, page }
 }
@@ -378,7 +387,8 @@ fn ocr_items(
     let fixed = items.len();
     for (ti, t) in texts.iter().enumerate() {
         for m in registry.scan(&t.text, Source::Ocr, enabled) {
-            let boxes = t.boxes_for(&m.range);
+            // Boxes cover the whole token, never part of it.
+            let boxes = t.boxes_for(&t.token_range(&m.range));
             if boxes.is_empty() {
                 continue;
             }
@@ -409,7 +419,18 @@ fn ocr_items(
         }
     }
     // Unread text is shown unchecked, with a warning: it may be an icon or a
-    // line, so the user decides.
+    // line, so the user decides. Unread text touching a detected value on its
+    // line is the rest of that token (OCR stopped reading mid-token), so it
+    // is redacted with it.
+    let detected: Vec<(PixelRect, bool)> =
+        items[fixed..].iter().flat_map(|o| o.boxes.iter().map(move |b| (*b, o.checked))).collect();
+    let continues = |r: &PixelRect| {
+        detected.iter().any(|(b, checked)| {
+            let gap = (r.x - b.right()).max(b.x - r.right());
+            let overlap = r.bottom().min(b.bottom()) - r.y.max(b.y);
+            *checked && gap <= CONTINUES_GAP * b.h && overlap > 0.5 * r.h.min(b.h)
+        })
+    };
     let read_from_file = |r: &PixelRect| {
         let area: f32 = known
             .iter()
@@ -422,15 +443,16 @@ fn ocr_items(
         area > 0.5 * r.w * r.h
     };
     for (i, r) in unread.iter().filter(|r| !read_from_file(r)).enumerate() {
+        let continues = continues(r);
         items.push(Item {
             m: Match {
                 rule_id: UNREAD_RULE,
-                kind: "Text-like area OCR could not read",
+                kind: if continues { UNREAD_CONTINUES_KIND } else { "Text-like area OCR could not read" },
                 range: 0..0,
                 confidence: Confidence::Low,
                 masked: format!("Area {} · {:.0}×{:.0} px at ({:.0}, {:.0})", i + 1, r.w, r.h, r.x, r.y),
             },
-            checked: false,
+            checked: continues,
             boxes: vec![*r],
             text_idx: 0,
             page,
@@ -530,6 +552,36 @@ mod tests {
 
         doc.image_mut().unwrap().manual.push(PixelRect::new(1.0, 1.0, 5.0, 5.0));
         assert_eq!(doc.redaction_boxes(false).len(), 2);
+    }
+
+    /// pdf_014: OCR read "key: 3342116195:AAnVE1" and stopped; the rest of
+    /// the bot token was unread ink right after it. The phone rule matched
+    /// only the digits. The box must cover the whole word, and the unread
+    /// rest of the token must be redacted with it.
+    #[test]
+    fn values_cut_short_by_ocr_are_redacted_to_the_end_of_the_token() {
+        let img = Rgba { width: 800, height: 100, pixels: Zeroizing::new(vec![0; 800 * 100 * 4]) };
+        let mut doc = Document::from_image("x.png".into(), img, Vec::new());
+        let page = OcrPage {
+            language: "en-US".into(),
+            passes: Vec::new(),
+            unread: vec![
+                PixelRect::new(186.0, -2.0, 304.0, 14.0), // the rest of the token, 2 px on
+                PixelRect::new(0.0, 60.0, 100.0, 12.0),   // something else, on another line
+            ],
+            lines: vec![vec![word("key:", 0.0), word("3342116195:AAnVE1", 48.0)]],
+        };
+        doc.set_ocr_result(Ok(page), &Registry::with_default_rules(), |_| true);
+
+        let phone = doc.items.iter().find(|i| i.m.rule_id == "phone").expect("the digits look like a phone number");
+        assert_eq!(phone.boxes, [PixelRect::new(48.0, 0.0, 136.0, 10.0)], "the whole word, not just the digits");
+        let unread: Vec<&Item> = doc.items.iter().filter(|i| i.m.rule_id == UNREAD_RULE).collect();
+        assert_eq!(unread.len(), 2);
+        assert!(unread[0].checked && unread[0].m.kind == UNREAD_CONTINUES_KIND, "rest of the token is redacted");
+        assert!(!unread[1].checked, "unrelated unread areas still start unchecked");
+        // Together the boxes reach the end of the token's ink.
+        let right = doc.redaction_boxes(false).iter().map(|b| b.right()).fold(0.0, f32::max);
+        assert_eq!(right, 490.0);
     }
 
     /// Characters 10 px wide on a 12 px line, laid out left to right

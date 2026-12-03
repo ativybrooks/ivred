@@ -486,6 +486,25 @@ impl OcrText {
         Self { text, spans }
     }
 
+    /// `range` grown to the whole run of text without spaces around it, so a
+    /// box never ends mid-token: when OCR cuts a token short, or a rule
+    /// matches only part of it (the digits before the `:` of a bot token
+    /// look like a phone number), the rest of the run is hidden too. A
+    /// leading label joined to the value ("password=", "Tel:") is not part
+    /// of it and stays visible.
+    pub fn token_range(&self, range: &Range<usize>) -> Range<usize> {
+        let t: &str = &self.text;
+        let (a, b) = (range.start.min(t.len()), range.end.min(t.len()));
+        let end = t[b..].find(char::is_whitespace).map_or(t.len(), |i| b + i);
+        let run_start =
+            t[..a].char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
+        let prefix = &t[run_start..a];
+        let label = prefix
+            .strip_suffix(['=', ':'])
+            .is_some_and(|l| !l.is_empty() && l.chars().all(|c| c.is_alphabetic() || matches!(c, '_' | '-' | '.')));
+        (if label { a } else { run_start })..end
+    }
+
     /// One box per OCR line touched by `range`. When a match covers only
     /// part of a word (e.g. the value in "password=x"), the box is estimated
     /// from the character position, widened by one character on each side
@@ -718,5 +737,32 @@ mod tests {
         let b = t.boxes_for(&(start..start + 7));
         // Word is 16 chars wide (10 px each); value is chars 9..16, plus one char margin on the left.
         assert_eq!(b, [PixelRect::new(80.0, 20.0, 80.0, 12.0)]);
+    }
+
+    #[test]
+    fn token_range_never_ends_mid_token() {
+        let lines = vec![
+            // pdf_014: OCR read "3342116195:AAnVE1" (the rest of a bot token
+            // was unread); the phone rule matched only the digits.
+            vec![word("key:", 0.0, 0.0), word("3342116195:AAnVE1", 50.0, 0.0)],
+            vec![word("password=hunter2", 0.0, 20.0), word("next", 200.0, 20.0)],
+            vec![word("ref", 0.0, 40.0), word("abc/3342116195.", 50.0, 40.0)],
+            vec![word("Tel:+393331234567", 0.0, 60.0)],
+        ];
+        let t = OcrText::new(&lines);
+        let at = |s: &str| {
+            let i = t.text.find(s).unwrap();
+            let r = t.token_range(&(i..i + s.len()));
+            &t.text[r]
+        };
+        assert_eq!(at("3342116195"), "3342116195:AAnVE1");
+        assert_eq!(at("AAnVE1"), "3342116195:AAnVE1", "a number before the ':' is part of the token");
+        assert_eq!(at("hunter2"), "hunter2", "a joined label stays visible");
+        assert_eq!(at("3342116195."), "abc/3342116195.");
+        assert_eq!(at("+39333"), "+393331234567", "grows to the end, keeps the label");
+        assert_eq!(at("next"), "next", "a whole word doesn't grow");
+        let first = t.text.find("3342116195").unwrap();
+        let boxes = t.boxes_for(&t.token_range(&(first..first + 10)));
+        assert_eq!(boxes, [PixelRect::new(50.0, 0.0, 170.0, 12.0)], "the whole word is boxed");
     }
 }

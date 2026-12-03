@@ -94,3 +94,34 @@ fn dark_mode_screenshot() {
     assert_eq!(token.m.confidence, Confidence::High);
     assert!(token.boxes[0].w > 300.0, "token box should span the token: {:?}", token.boxes);
 }
+
+/// From pdf_014 (generated, fake token): OCR reads only the start of a
+/// Telegram bot token, "3342116195:AAnVE1", and the digits match as an
+/// Italian mobile number. Every pixel of the token must still end up under
+/// a box that is on by default: the read part through the token box, the
+/// unread rest through the unread area that continues it.
+#[test]
+fn token_cut_short_by_ocr_is_fully_redacted() {
+    let Some(doc) = scan("ocr_truncated_token.png") else { return };
+    let image = &doc.image().unwrap().image;
+    let boxes = doc.redaction_boxes(false);
+    // The token's line; its light text (> 110) on the dark background. The
+    // "key:" label is dimmer and isn't part of it.
+    let (rows, cols) = (388..420u32, 200..760u32);
+    let mut ink = 0;
+    for y in rows {
+        for x in cols.clone() {
+            let i = ((y * image.width + x) * 4) as usize;
+            if image.pixels[i] > 110 {
+                ink += 1;
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                assert!(
+                    boxes.iter().any(|b| b.contains(px, py)),
+                    "token pixel ({x}, {y}) left visible; boxes {boxes:?}; items {:?}",
+                    describe(&doc)
+                );
+            }
+        }
+    }
+    assert!(ink > 500, "the token's text was found ({ink} pixels)");
+}
