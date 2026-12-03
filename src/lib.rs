@@ -21,5 +21,6 @@ pub mod pdf;
 pub mod platform;
 pub mod raster;
 pub mod redact;
+pub mod store;
 pub mod text_io;
 pub mod verify;

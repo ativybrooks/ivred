@@ -57,6 +57,17 @@ pub fn ocr_with(
     imp::ocr(image, passes)
 }
 
+/// Encrypts `plain` so only the current Windows user can decrypt it
+/// (DPAPI on Windows). Used for the My info file only.
+pub fn protect(plain: &[u8]) -> Result<Vec<u8>, String> {
+    imp::protect(plain)
+}
+
+/// Reverses [`protect`].
+pub fn unprotect(sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+    imp::unprotect(sealed)
+}
+
 /// Shows a Save dialog starting in `folder` with `file_name` filled in.
 /// Returns the chosen path and the index of the chosen filter. Not added to
 /// the OS "recent files".

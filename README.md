@@ -52,7 +52,7 @@ Nothing leaves your computer. No account, no internet, no tracking.
 </tr>
 <tr>
 <td valign="top"><b>Real redaction</b><br>Black boxes burned into the pixels, text replaced with █. Images re-encoded so no metadata survives.</td>
-<td valign="top"><b>Private by design</b><br>No network code, no files besides your exports, hidden from screen capture, clipboard kept out of history.</td>
+<td valign="top"><b>Private by design</b><br>No network code, nothing saved but your exports, settings and encrypted My info, hidden from screen capture, clipboard kept out of history.</td>
 <td valign="top"><b>Tiny and portable</b><br>One ~7 MB exe. No installer, no account, no runtime to install.</td>
 </tr>
 </table>
@@ -75,9 +75,16 @@ Nothing leaves your computer. No account, no internet, no tracking.
 - **Fully offline.** No networking code at all: networking, TLS, DNS,
   telemetry and auto-update crates are banned at build time with
   [cargo-deny](deny.toml), checked in CI.
-- **No files written except your exports.** No settings file, logs, cache,
-  temp files or "recent files" (the Open and Save dialogs are told not to add
-  to Windows' recent lists). Settings reset when ivred closes.
+- **Two small files besides your exports, and nothing else.** No logs,
+  cache, temp files or "recent files" (the Open and Save dialogs are told not
+  to add to Windows' recent lists). In `%APPDATA%\ivred\`:
+  - `settings.txt`, plain text, exactly these options: box padding, Hide
+    length, PDF export resolution and page format, and which detection rules
+    are switched off. Never file names, folders or anything from a document.
+    Delete it to reset the settings.
+  - `myinfo.bin`, only if you save [My info](#my-info): your entries,
+    encrypted for your Windows user (see below). "Delete everything" in the
+    My info window removes it.
 - **Originals are never modified.** Export always writes a new file
   (`name_redacted.ext`) and refuses to overwrite the original.
 - **Real redaction.** Boxes are burned into the pixels; images are re-encoded
@@ -90,8 +97,10 @@ Nothing leaves your computer. No account, no internet, no tracking.
   ticked value can still be read, nothing is saved or copied, and ivred
   lists each one with its page and outlines it in red. Values are compared
   ignoring case, spacing and the characters OCR confuses (`0`/`O`,
-  `1`/`l`/`I`, `5`/`S`, `rn`/`m`). The check costs about one more OCR pass
-  per image or page.
+  `1`/`l`/`I`, `5`/`S`, `rn`/`m`). The check reads several PDF pages at
+  once, and pages drawn entirely from their text layer get a single OCR
+  pass (scans and pages with images get every pass): on a 12-thread PC a
+  20-page text PDF is checked in about 4 s, a 20-page scan in about 30 s.
 - **Hidden from screen capture.** The window is excluded from screenshots,
   screen recordings and screen sharing (`WDA_EXCLUDEFROMCAPTURE`; on Windows
   older than 10 2004 it falls back to showing as a black rectangle). You can
@@ -147,6 +156,26 @@ the hash in the `.sha256` file. If they differ, delete the file.
 
 Each rule can be switched off in Settings. The panel never shows a full
 secret, only masked previews such as `IT60***456`.
+
+<a id="my-info"></a>**My info.** Add your own details (name, address,
+usernames, phone, email, document numbers, anything) under **My info** and
+they are always found and redacted, in text files, PDF text and OCR text:
+
+- case, accents, spacing and punctuation don't matter, nor do the characters
+  OCR confuses (`0`/`O`, `1`/`l`/`I`, `5`/`S`, `rn`/`m`);
+- a few typos are tolerated: one in values of 5 to 9 characters, two from
+  10. Digits are never treated as typos (a phone number with one digit
+  changed is someone else's), and a match must end with the value's own last
+  two characters ("Rossini" is not "Rossi");
+- two-word values also match reversed ("Rossi, Mario"), and a phone saved
+  as `+39 333 1234567` also matches `333 1234567` and `0039 3331234567`.
+
+Values are shown in full only in the My info window; everywhere else they
+are masked like any detection. On fake profiles (949 mentions in text files,
+images and PDFs, written as people and scanners write them) ivred redacts
+99.7% of them by default, and flagged none of 242 planted near
+misses (same first name, phone two digits off, …) and no value in
+the 215 synthetic test documents documents without My info in them.
 
 <img src="docs/screenshots/text.png" width="900" alt="A text file with every match redacted">
 
@@ -316,8 +345,21 @@ others; treat these numbers as a regression baseline, not a guarantee.
   the analysis, so text that OCR can't read at all is also beyond it.
   Without an OCR language installed, images and PDF pages can't be checked;
   the confirmation then says "not OCR-checked".
-- **Not detected in v1:** names, postal addresses, dates of birth, and
-  high-entropy strings without a known prefix.
+- **Names, postal addresses and dates of birth** are only detected when
+  they are in your My info; high-entropy strings without a known prefix
+  aren't detected yet.
+- **My info is protected from other people, not from malware.** The file is
+  encrypted with Windows DPAPI for your Windows user: another user of the
+  PC, or someone with only a copy of the file (a backup, a stolen disk
+  image), can't read it. A program running as you can, as it can read
+  anything else you can. While the My info window is open the values are on
+  screen (the window is hidden from screen capture by default) and egui keeps
+  its own unzeroed copies of the text being edited.
+- **My info matching is strict at the edges.** A value OCR misreads in its
+  first character or in any digit isn't found (on the fake images: `JL…`
+  read as `'L…`, a final digit dropped). Typos are tolerated elsewhere, so a
+  different name one letter away from yours can occasionally be redacted
+  too; untick it if so.
 - **Copies in memory we cannot wipe.** The GUI library (egui) keeps its own
   copy of displayed text and the preview texture; image decoders, the
   Windows OCR engine and the clipboard make internal copies. These are freed

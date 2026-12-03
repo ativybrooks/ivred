@@ -13,11 +13,13 @@ use ivred::document::{Document, Item, OcrState, PageState, UNREAD_RULE, burned_b
 use ivred::export::{self, Format};
 use ivred::flatten;
 use ivred::metadata;
+use ivred::myinfo::{self, Entry};
 use ivred::ocr::{OcrError, OcrPage};
 use ivred::pdf;
 use ivred::platform::{self, CaptureProtection, FileFilter, WindowId};
 use ivred::raster::{self, PixelRect, Rgba};
 use ivred::redact::BLOCK;
+use ivred::store;
 use ivred::text_io::{self, FileKind};
 use ivred::verify;
 use std::collections::HashMap;
@@ -103,8 +105,20 @@ pub struct IvredApp {
     /// Export/Copy waiting for the user's answer about unread areas.
     confirm_unread: Option<Output>,
     registry: Registry,
-    /// Rule on/off switches. Kept in memory only, like every setting.
+    /// Rule on/off switches.
     enabled: HashMap<&'static str, bool>,
+    /// Where settings and My info are saved (`None`: nowhere, nothing saved).
+    store_dir: Option<PathBuf>,
+    /// The settings as last saved, to save again only when they change.
+    saved_settings: store::Settings,
+    /// The saved My info entries (the registry's My info rule is built from them).
+    my_info: Vec<Entry>,
+    /// The editor's working copy while it is open.
+    my_info_draft: Option<Vec<Entry>>,
+    /// Why the saved My info couldn't be read. Nothing overwrites the file
+    /// then, except "Delete everything".
+    my_info_error: Option<String>,
+    confirm_delete_my_info: bool,
     /// Extra pixels around every image box so no letter edge shows.
     padding: f32,
     /// Widen boxes so their width doesn't reveal the hidden text's length.
@@ -150,8 +164,15 @@ pub struct IvredApp {
 
 impl IvredApp {
     pub fn new(hwnd: WindowId) -> Self {
-        let registry = Registry::with_default_rules();
-        let enabled = registry.rules().iter().map(|r| (r.id(), true)).collect();
+        let store_dir = store::dir();
+        let settings = store_dir.as_deref().map(store::load_settings).unwrap_or_default();
+        let (my_info, my_info_error) = match store_dir.as_deref().map(store::load_my_info) {
+            Some(Ok(entries)) => (entries, None),
+            Some(Err(e)) => (Vec::new(), Some(e)),
+            None => (Vec::new(), None),
+        };
+        let registry = Registry::with_my_info(&my_info);
+        let enabled = registry.rules().iter().map(|r| (r.id(), !settings.disabled_rules.contains(r.id()))).collect();
         // Development only: lets the README screenshots be taken. The check
         // is not compiled into release builds, which always start protected.
         #[cfg(debug_assertions)]
@@ -164,9 +185,16 @@ impl IvredApp {
             confirm_unread: None,
             registry,
             enabled,
-            padding: 3.0,
-            hide_length: false,
-            pdf_export: flatten::Options::default(),
+            store_dir,
+            padding: settings.padding,
+            hide_length: settings.hide_length,
+            pdf_export: settings.pdf,
+            saved_settings: settings,
+            error: my_info_error.clone(),
+            my_info,
+            my_info_draft: None,
+            my_info_error,
+            confirm_delete_my_info: false,
             export_job: None,
             blocked: None,
             readable_marks: Vec::new(),
@@ -175,7 +203,6 @@ impl IvredApp {
             ocr_rx: None,
             page_rx: None,
             scroll_to: None,
-            error: None,
             info: None,
             source: None,
             capture_on,
@@ -817,6 +844,10 @@ impl IvredApp {
             if ui.button("Settings").clicked() {
                 self.show_settings = !self.show_settings;
             }
+            let my_info = ui.button("My info").on_hover_text("Your own details, always found and redacted");
+            if my_info.clicked() {
+                self.toggle_my_info();
+            }
             ui.separator();
             if ui.button("−").on_hover_text("Zoom out (Ctrl+scroll)").clicked() {
                 self.set_zoom(self.zoom / 1.25);
@@ -1341,9 +1372,181 @@ impl IvredApp {
                     }
                 };
             } else {
-                ui.weak("Fully offline. Nothing is written to disk.");
+                ui.weak("Fully offline. Only your settings and My info are saved, nothing else.");
             }
         });
+    }
+
+    fn current_settings(&self) -> store::Settings {
+        store::Settings {
+            padding: self.padding,
+            hide_length: self.hide_length,
+            pdf: self.pdf_export,
+            disabled_rules: self.enabled.iter().filter(|(_, on)| !**on).map(|(id, _)| id.to_string()).collect(),
+        }
+    }
+
+    /// Saves the settings if they changed since the last save.
+    fn save_settings(&mut self) {
+        let now = self.current_settings();
+        if now == self.saved_settings {
+            return;
+        }
+        if let Some(dir) = &self.store_dir
+            && let Err(e) = store::save_settings(dir, &now)
+        {
+            self.error = Some(e);
+        }
+        self.saved_settings = now;
+    }
+
+    fn toggle_my_info(&mut self) {
+        self.confirm_delete_my_info = false;
+        self.my_info_draft = match self.my_info_draft.take() {
+            Some(_) => None,
+            None => Some(self.my_info.clone()),
+        };
+    }
+
+    /// Rebuilds detection with the saved My info and re-runs it.
+    fn apply_my_info(&mut self) {
+        self.registry = Registry::with_my_info(&self.my_info);
+        self.enabled.entry(myinfo::RULE_ID).or_insert(true);
+        if let Some(mut doc) = self.doc.take() {
+            doc.rescan(&self.registry, self.is_enabled());
+            self.doc = Some(doc);
+            self.invalidate_preview();
+        }
+    }
+
+    fn save_my_info(&mut self, entries: Vec<Entry>) {
+        let entries: Vec<Entry> = entries.into_iter().filter(|e| !e.value.trim().is_empty()).collect();
+        let Some(dir) = self.store_dir.clone() else {
+            self.error = Some("My info can't be saved: Windows didn't say where the AppData folder is.".into());
+            return;
+        };
+        match store::save_my_info(&dir, &entries) {
+            Ok(()) => {
+                self.info = Some(format!("My info saved ({} entries).", entries.len()));
+                self.my_info = entries;
+                self.my_info_draft = None;
+                self.apply_my_info();
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn delete_my_info(&mut self) {
+        let result = self.store_dir.as_deref().map_or(Ok(()), store::delete_my_info);
+        match result {
+            Ok(()) => {
+                self.my_info.clear();
+                self.my_info_draft = None;
+                self.my_info_error = None;
+                self.confirm_delete_my_info = false;
+                self.info = Some("My info deleted.".into());
+                self.apply_my_info();
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// The My info editor: the only place values are shown in full.
+    fn my_info_window(&mut self, ctx: &egui::Context) {
+        let Some(mut draft) = self.my_info_draft.take() else { return };
+        let mut open = true;
+        let (mut save, mut cancel, mut delete_all) = (false, false, false);
+        let mut remove = None;
+        egui::Window::new("My info").open(&mut open).resizable(true).collapsible(false).default_width(560.0).show(
+            ctx,
+            |ui| {
+                ui.add(
+                    egui::Label::new(
+                        "Your own details (names, address, usernames, numbers). They are always found and redacted, \
+                         also with different case or spacing, in reverse order, and with a few OCR or typing errors.",
+                    )
+                    .wrap(),
+                );
+                let place = self.store_dir.as_ref().map_or_else(
+                    || "nowhere (no AppData folder)".to_string(),
+                    |d| d.join(store::MY_INFO_FILE).display().to_string(),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "Saved encrypted for your Windows user (DPAPI) in {place}. Values are shown in full only \
+                             in this window; everywhere else they are masked."
+                        ))
+                        .weak(),
+                    )
+                    .wrap(),
+                );
+                ui.separator();
+                if let Some(e) = &self.my_info_error {
+                    ui.colored_label(ERROR_TEXT, e);
+                    ui.label("Delete everything to start a new list.");
+                } else {
+                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        egui::Grid::new("my_info_grid").num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
+                            for (i, e) in draft.iter_mut().enumerate() {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut *e.label)
+                                        .hint_text("Label, e.g. Phone")
+                                        .char_limit(myinfo::MAX_LABEL_LEN)
+                                        .desired_width(140.0),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut *e.value)
+                                        .hint_text("Value")
+                                        .char_limit(myinfo::MAX_VALUE_LEN)
+                                        .desired_width(280.0),
+                                );
+                                match e.problem() {
+                                    Some(p) if !e.value.is_empty() => ui.colored_label(LOW_TEXT, p),
+                                    _ => ui.label(""),
+                                };
+                                if ui.button("Delete").clicked() {
+                                    remove = Some(i);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    });
+                    let room = draft.len() < myinfo::MAX_ENTRIES;
+                    if ui.add_enabled(room, egui::Button::new("Add entry")).clicked() {
+                        draft.push(Entry::default());
+                    }
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let editable = self.my_info_error.is_none();
+                    save = ui.add_enabled(editable, egui::Button::new("Save")).clicked();
+                    cancel = ui.button("Cancel").clicked();
+                    ui.add_space(24.0);
+                    if self.confirm_delete_my_info {
+                        ui.colored_label(ERROR_TEXT, "Delete every entry and the file?");
+                        delete_all = ui.button("Delete everything").clicked();
+                        if ui.button("Keep").clicked() {
+                            self.confirm_delete_my_info = false;
+                        }
+                    } else if ui.button("Delete everything…").clicked() {
+                        self.confirm_delete_my_info = true;
+                    }
+                });
+            },
+        );
+        if let Some(i) = remove {
+            draft.remove(i);
+        }
+        if delete_all {
+            self.delete_my_info();
+        } else if save {
+            self.save_my_info(draft);
+        } else if open && !cancel {
+            self.my_info_draft = Some(draft);
+        } else {
+            self.confirm_delete_my_info = false;
+        }
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {
@@ -1359,7 +1562,9 @@ impl IvredApp {
             ui.strong("Boxes");
             ui.add(egui::Slider::new(&mut self.padding, 0.0..=20.0).step_by(1.0).text("padding (px)"));
             ui.checkbox(&mut self.hide_length, "Hide length").on_hover_text(
-                "Widen each box to a fixed step (about four characters), or to the end of the line when                  nothing follows it, so the box width doesn't reveal how long the hidden text is. Boxes may                  then cover some neighbouring text.",
+                "Widen each box to a fixed step (about four characters), or to the end of the line when \
+                 nothing follows it, so the box width doesn't reveal how long the hidden text is. Boxes may \
+                 then cover some neighbouring text.",
             );
             ui.separator();
             ui.strong("PDF export");
@@ -1378,7 +1583,8 @@ impl IvredApp {
             ui.add(
                 egui::Label::new(
                     RichText::new(
-                        "Each page is saved as an image, so text in the export can't be selected or searched,                          and the file may be larger than the original.",
+                        "Each page is saved as an image, so text in the export can't be selected or searched, \
+                         and the file may be larger than the original.",
                     )
                     .weak(),
                 )
@@ -1401,9 +1607,19 @@ impl IvredApp {
             };
             ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
             ui.separator();
-            ui.weak("Settings are not saved: they reset when ivred closes.");
+            let note = match &self.store_dir {
+                Some(dir) => format!(
+                    "These options are saved in {}. File names and document contents never are.",
+                    dir.join(store::SETTINGS_FILE).display()
+                ),
+                None => "Settings can't be saved: Windows didn't say where the AppData folder is.".into(),
+            };
+            ui.add(egui::Label::new(RichText::new(note).weak()).wrap());
         });
         self.show_settings = open;
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.save_settings();
+        }
         if rescan && let Some(mut doc) = self.doc.take() {
             doc.rescan(&self.registry, self.is_enabled());
             self.doc = Some(doc);
@@ -1505,6 +1721,7 @@ impl eframe::App for IvredApp {
         egui::CentralPanel::default_margins().show(ui, |ui| self.preview_area(ui));
 
         self.settings_window(&ctx);
+        self.my_info_window(&ctx);
         self.unread_dialog(&ctx);
         self.blocked_dialog(&ctx);
         self.drop_overlay(&ctx);

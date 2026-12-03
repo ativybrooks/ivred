@@ -44,6 +44,10 @@ pub fn set_capture_protection(_owner: WindowId, _on: bool) -> super::CaptureProt
     super::CaptureProtection::Unavailable
 }
 
+pub fn protect(_plain: &[u8]) -> Result<Vec<u8>, String> {
+    Err("Saving My info is not supported on this platform yet.".into())
+}
+
 pub fn unprotect(_sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
     Err("Reading My info is not supported on this platform yet.".into())
 }
