@@ -35,7 +35,9 @@ pub fn mask(rule_id: &str, kind: &str, matched: &str) -> String {
     let n = matched.chars().count();
     match (rule_id, kind) {
         ("email", _) => email(&flat),
-        ("password" | "combo_list", _) | ("api_keys", "AWS secret key") => format!("{} ({n} chars)", "•".repeat(8)),
+        ("password" | "combo_list" | "entropy", _) | ("api_keys", "AWS secret key") => {
+            format!("{} ({n} chars)", "•".repeat(8))
+        }
         ("api_keys", "Private key") => format!("-----BEGIN … PRIVATE KEY----- ({} lines)", matched.lines().count()),
         ("api_keys", _) => {
             // Known prefixes are not secret; show them, hide the rest.
@@ -92,5 +94,6 @@ mod tests {
             assert!(m.replace("***", "").chars().count() * 3 <= s.chars().count(), "{s} -> {m}");
         }
         assert!(!mask("password", "", "hunter2").contains("hunter"));
+        assert_eq!(mask("entropy", "", "Xq7vL2pT9mRk4sWzA1bN"), "•••••••• (20 chars)");
     }
 }

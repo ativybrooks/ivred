@@ -4,6 +4,7 @@ pub mod card;
 pub mod combo;
 pub mod crypto;
 pub mod email;
+pub mod entropy;
 pub mod iban;
 pub mod ip;
 pub mod italian;

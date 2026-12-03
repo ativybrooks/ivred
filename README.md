@@ -47,7 +47,7 @@ Nothing leaves your computer. No account, no internet, no tracking.
 <table>
 <tr>
 <td width="33%" valign="top"><b>Images and text</b><br>Screenshots and scans (PNG, JPG, WebP, BMP) read with the built-in Windows OCR; TXT, MD, CSV, JSON and LOG files.</td>
-<td width="33%" valign="top"><b>Automatic detection</b><br>IBANs, cards, codice fiscale, P.IVA, emails, phones, API keys, passwords, combo lists, wallets, IPs, URLs. Checksums cut false alarms.</td>
+<td width="33%" valign="top"><b>Automatic detection</b><br>IBANs, cards, codice fiscale, P.IVA, emails, phones, API keys, passwords, combo lists, wallets, IPs, URLs, random-looking tokens. Checksums cut false alarms.</td>
 <td width="33%" valign="top"><b>You stay in control</b><br>Untick what you want to keep, drag to add boxes. Doubtful matches and text OCR could not read are shown for review.</td>
 </tr>
 <tr>
@@ -153,6 +153,7 @@ the hash in the `.sha256` file. If they differ, delete the file.
 | Crypto wallets | Bitcoin (legacy and bech32, checksummed), Ethereum, Monero |
 | IP addresses | IPv4 and IPv6 |
 | URLs | `http(s)://`, `www.`, `.onion` |
+| Random-looking strings | Tokens and keys with no known prefix: 20+ characters (16+ after a key, secret, token or password label) of mixed letters, digits and symbols that read as random. Always low confidence and unticked; in OCR text only after such a label. Identifiers, file paths, URLs, UUIDs, hashes next to sha/md5/commit, and embedded base64 images are skipped |
 
 Each rule can be switched off in Settings. The panel never shows a full
 secret, only masked previews such as `IT60***456`.
@@ -175,7 +176,7 @@ are masked like any detection. On fake profiles (949 mentions in text files,
 images and PDFs, written as people and scanners write them) ivred redacts
 99.7% of them by default, and flagged none of 242 planted near
 misses (same first name, phone two digits off, …) and no value in
-the 215 synthetic test documents documents without My info in them.
+the 215 synthetic test documents without My info in them.
 
 <img src="docs/screenshots/text.png" width="900" alt="A text file with every match redacted">
 

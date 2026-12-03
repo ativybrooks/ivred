@@ -90,6 +90,7 @@ impl Registry {
             Box::new(crypto::CryptoWallets),
             Box::new(ip::IpAddresses),
             Box::new(phone::PhoneNumbers),
+            Box::new(entropy::HighEntropy),
         ])
     }
 
