@@ -220,6 +220,10 @@ pub fn unskew(r: PixelRect, angle_deg: f32, width: f32, height: f32) -> PixelRec
 /// spaces (a space is about 0.4-0.6 of the word height in common fonts).
 const JOIN_GAP: f32 = 0.3;
 
+/// Characters that hold a URL, address or token together: a single space
+/// next to one (OCR's doing) doesn't end the token.
+const TOKEN_SEPARATORS: [char; 5] = ['.', '/', '@', '_', '-'];
+
 /// Ink runs at least this long (horizontal or vertical) are rules, table
 /// borders or frames, not glyphs.
 const LINE_RUN: usize = 40;
@@ -495,14 +499,43 @@ impl OcrText {
     pub fn token_range(&self, range: &Range<usize>) -> Range<usize> {
         let t: &str = &self.text;
         let (a, b) = (range.start.min(t.len()), range.end.min(t.len()));
-        let end = t[b..].find(char::is_whitespace).map_or(t.len(), |i| b + i);
-        let run_start =
-            t[..a].char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
-        let prefix = &t[run_start..a];
+        // OCR sometimes puts a space inside a URL or address ("http://www
+        // .example.it/"): a single space next to a separator doesn't end it.
+        // A run ending in "." followed by a capital is the end of a sentence.
+        let joins = |left: &str, right: &str| {
+            right.starts_with(TOKEN_SEPARATORS)
+                || left.ends_with(['/', '@', '_', '-'])
+                || (left.ends_with('.') && !right.starts_with(char::is_uppercase))
+        };
+        let mut end = t[b..].find(char::is_whitespace).map_or(t.len(), |i| b + i);
+        while t[end..].starts_with(' ') && !t[end + 1..].starts_with(char::is_whitespace) && end + 1 < t.len() {
+            let next_end = t[end + 1..].find(char::is_whitespace).map_or(t.len(), |i| end + 1 + i);
+            let left_start = t[..end].rfind(char::is_whitespace).map_or(0, |i| i + 1);
+            if !joins(&t[left_start..end], &t[end + 1..next_end]) {
+                break;
+            }
+            end = next_end;
+        }
+        let run_start = |to: usize| {
+            t[..to].char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8())
+        };
+        let mut start = run_start(a);
+        let prefix = &t[start..a];
         let label = prefix
             .strip_suffix(['=', ':'])
             .is_some_and(|l| !l.is_empty() && l.chars().all(|c| c.is_alphabetic() || matches!(c, '_' | '-' | '.')));
-        (if label { a } else { run_start })..end
+        if label {
+            return a..end;
+        }
+        while start >= 2 && t[..start].ends_with(' ') && !t[..start - 1].ends_with(char::is_whitespace) {
+            let prev_start = run_start(start - 1);
+            let (left, right) = (&t[prev_start..start - 1], &t[start..end]);
+            if left.ends_with([':', '=']) || !joins(left, right) {
+                break;
+            }
+            start = prev_start;
+        }
+        start..end
     }
 
     /// One box per OCR line touched by `range`. When a match covers only
@@ -748,6 +781,10 @@ mod tests {
             vec![word("password=hunter2", 0.0, 20.0), word("next", 200.0, 20.0)],
             vec![word("ref", 0.0, 40.0), word("abc/3342116195.", 50.0, 40.0)],
             vec![word("Tel:+393331234567", 0.0, 60.0)],
+            // OCR put spaces inside a URL and an address.
+            vec![word("Sito:", 0.0, 80.0), word("http://www", 60.0, 80.0), word(".casalodi.com/", 170.0, 80.0)],
+            vec![word("mail", 0.0, 100.0), word("mario.", 50.0, 100.0), word("rossi@example.com", 120.0, 100.0)],
+            vec![word("end.", 0.0, 120.0), word("Next", 50.0, 120.0)],
         ];
         let t = OcrText::new(&lines);
         let at = |s: &str| {
@@ -761,6 +798,9 @@ mod tests {
         assert_eq!(at("3342116195."), "abc/3342116195.");
         assert_eq!(at("+39333"), "+393331234567", "grows to the end, keeps the label");
         assert_eq!(at("next"), "next", "a whole word doesn't grow");
+        assert_eq!(at("http://www"), "http://www .casalodi.com/", "a space after www isn't the end");
+        assert_eq!(at("rossi@"), "mario. rossi@example.com");
+        assert_eq!(at("Next"), "Next", "a sentence end doesn't join");
         let first = t.text.find("3342116195").unwrap();
         let boxes = t.boxes_for(&t.token_range(&(first..first + 10)));
         assert_eq!(boxes, [PixelRect::new(50.0, 0.0, 170.0, 12.0)], "the whole word is boxed");
