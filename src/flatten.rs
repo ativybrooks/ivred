@@ -110,6 +110,10 @@ pub fn flatten(
         let burned = burn(&image, page, pad);
         drop(image);
         let (data, filter) = encode(&burned, options.images)?;
+        // Encoders reserve far more than they use (a deflate buffer is
+        // sized like the raw image): keep an exact-size copy, so 100 pages
+        // don't hold 100 page-sized reservations. The original is wiped.
+        let data = Zeroizing::new(data.to_vec());
         encoded.push(EncodedPage {
             data,
             filter,

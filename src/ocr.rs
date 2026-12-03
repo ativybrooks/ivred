@@ -144,6 +144,9 @@ enum Prep {
 /// One engine call on a scaled (and optionally preprocessed) copy; boxes
 /// are mapped back to `img` coordinates.
 fn run_pass(rec: &dyn Recognizer, img: &Rgba, scale: f32, prep: Prep) -> Result<Vec<Vec<OcrWord>>, OcrError> {
+    let pixels = (img.width as f64 * scale as f64) * (img.height as f64 * scale as f64);
+    let per_pixel = if prep == Prep::Sharpen { SHARPEN_BYTES_PER_PIXEL } else { PASS_BYTES_PER_PIXEL };
+    let _lease = MemoryLease::take((pixels * per_pixel) as usize);
     let unscaled = (scale - 1.0).abs() < 1e-3;
     let preprocess = prep != Prep::None;
     let mut owned = (!unscaled || preprocess).then(|| if unscaled { img.clone() } else { img.resized(scale) });
@@ -162,6 +165,46 @@ fn run_pass(rec: &dyn Recognizer, img: &Rgba, scale: f32, prep: Prep) -> Result<
         w.rect = PixelRect::new(w.rect.x / sx, w.rect.y / sy, w.rect.w / sx, w.rect.h / sy);
     }
     Ok(lines)
+}
+
+/// Memory all OCR passes running at once may use, process-wide. Several
+/// pages are OCR'd in parallel (the export check, the harness), and a pass
+/// on a page upscaled 2x to 4x needs hundreds of MB; without a limit six of
+/// them at once took 2.4 GB. A pass that doesn't fit waits for others to
+/// finish; one larger than the whole budget runs alone.
+pub const OCR_MEMORY_BUDGET: usize = 1 << 30;
+
+/// Estimated bytes per pixel of the image a pass reads: ivred's scaled copy,
+/// the BGRA copy and the Windows bitmap (4 bytes each), plus the engine's
+/// own working memory.
+const PASS_BYTES_PER_PIXEL: f64 = 16.0;
+/// The unsharp mask also builds floating-point copies (blur passes).
+const SHARPEN_BYTES_PER_PIXEL: f64 = 48.0;
+
+static BUDGET_USED: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+static BUDGET_FREED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// A share of [`OCR_MEMORY_BUDGET`], given back when dropped.
+struct MemoryLease(usize);
+
+impl MemoryLease {
+    fn take(bytes: usize) -> Self {
+        let bytes = bytes.min(OCR_MEMORY_BUDGET);
+        let mut used = BUDGET_USED.lock().unwrap_or_else(|e| e.into_inner());
+        while *used + bytes > OCR_MEMORY_BUDGET {
+            used = BUDGET_FREED.wait(used).unwrap_or_else(|e| e.into_inner());
+        }
+        *used += bytes;
+        Self(bytes)
+    }
+}
+
+impl Drop for MemoryLease {
+    fn drop(&mut self) {
+        let mut used = BUDGET_USED.lock().unwrap_or_else(|e| e.into_inner());
+        *used -= self.0;
+        BUDGET_FREED.notify_all();
+    }
 }
 
 fn median_height(lines: &[Vec<OcrWord>]) -> Option<f32> {
@@ -714,6 +757,30 @@ mod tests {
 
     fn blank(w: u32, h: u32) -> Rgba {
         Rgba { width: w, height: h, pixels: Zeroizing::new(vec![255; (w * h * 4) as usize]) }
+    }
+
+    /// Passes on several threads never hold more than the budget at once;
+    /// a pass bigger than the budget still runs (alone).
+    #[test]
+    fn ocr_passes_share_a_memory_budget() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..5 {
+                        let lease = MemoryLease::take(OCR_MEMORY_BUDGET / 3);
+                        let n = now.fetch_add(1, Ordering::SeqCst) + 1;
+                        most.fetch_max(n, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        now.fetch_sub(1, Ordering::SeqCst);
+                        drop(lease);
+                    }
+                });
+            }
+        });
+        assert!(most.load(Ordering::SeqCst) <= 3, "{} passes at once", most.load(Ordering::SeqCst));
+        drop(MemoryLease::take(usize::MAX));
     }
 
     #[test]
