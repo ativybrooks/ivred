@@ -45,7 +45,16 @@ pub fn clipboard_image(owner: WindowId) -> Result<Option<Zeroizing<Vec<u8>>>, St
 /// Runs offline OCR using the user's profile languages. Blocking: call it
 /// from a worker thread. Boxes are returned in `image` pixel coordinates.
 pub fn ocr(image: &crate::raster::Rgba) -> Result<crate::ocr::OcrPage, crate::ocr::OcrError> {
-    imp::ocr(image)
+    imp::ocr(image, crate::ocr::Passes::Full)
+}
+
+/// [`ocr`] with a chosen number of passes. Safe to call from several
+/// threads at once: each call uses its own engine.
+pub fn ocr_with(
+    image: &crate::raster::Rgba,
+    passes: crate::ocr::Passes,
+) -> Result<crate::ocr::OcrPage, crate::ocr::OcrError> {
+    imp::ocr(image, passes)
 }
 
 /// Shows a Save dialog starting in `folder` with `file_name` filled in.

@@ -16,7 +16,7 @@ pub fn clipboard_image(_owner: WindowId) -> Result<Option<Zeroizing<Vec<u8>>>, S
     Err("Clipboard is not supported on this platform yet.".into())
 }
 
-pub fn ocr(_image: &Rgba) -> Result<OcrPage, OcrError> {
+pub fn ocr(_image: &Rgba, _passes: crate::ocr::Passes) -> Result<OcrPage, OcrError> {
     Err(OcrError::Failed("OCR is not supported on this platform yet".into()))
 }
 
@@ -42,4 +42,8 @@ pub fn set_window_icon(_owner: WindowId) {}
 
 pub fn set_capture_protection(_owner: WindowId, _on: bool) -> super::CaptureProtection {
     super::CaptureProtection::Unavailable
+}
+
+pub fn unprotect(_sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+    Err("Reading My info is not supported on this platform yet.".into())
 }

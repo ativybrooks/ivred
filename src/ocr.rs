@@ -54,6 +54,30 @@ pub trait Recognizer {
     fn recognize(&self, img: &Rgba) -> Result<Vec<Vec<OcrWord>>, OcrError>;
 }
 
+/// How many OCR passes to run on an image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Passes {
+    /// One pass on the image as is: for clean renderings of vector text.
+    One,
+    /// Every pass of [`recognize_robust`].
+    Full,
+}
+
+/// OCR with `passes`.
+pub fn recognize(rec: &dyn Recognizer, img: &Rgba, passes: Passes) -> Result<OcrPage, OcrError> {
+    match passes {
+        Passes::Full => recognize_robust(rec, img),
+        Passes::One => {
+            let longest = img.width.max(img.height).max(1) as f32;
+            let scale = (rec.max_dimension().max(1) as f32 / longest).min(1.0);
+            let lines = run_pass(rec, img, scale, Prep::None)?;
+            let read: Vec<PixelRect> = lines.iter().flatten().map(|w| w.rect).collect();
+            let unread = unread_regions(img, &read);
+            Ok(OcrPage { language: rec.language(), lines: lines.clone(), passes: vec![lines], unread })
+        }
+    }
+}
+
 /// Text shorter than this (median word height, px) is upscaled.
 const SMALL_TEXT_PX: f32 = 20.0;
 /// Height small text is scaled up to.

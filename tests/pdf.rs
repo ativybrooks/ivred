@@ -4,8 +4,9 @@
 
 use ivred::analyse;
 use ivred::detect::{Registry, Source};
+use ivred::document::Document;
 use ivred::flatten;
-use ivred::ocr::OcrError;
+use ivred::ocr::{OcrError, OcrPage, Passes};
 use ivred::pdf::{self, PdfError};
 use ivred::verify::{self, FoundIn};
 
@@ -507,10 +508,11 @@ fn verification_finds_values_left_in_the_output() {
         Page { width: 595.0, height: 842.0, rotate: 0, lines: &[(72.0, 500.0, "Reach me at"), (200.0, 500.0, value)] },
     ]);
     let needles = [verify::Needle::new(7, value)];
-    let no_ocr = |_: &ivred::raster::Rgba| Err(OcrError::NoLanguage);
+    let no_ocr = |_: &ivred::raster::Rgba, _| Err(OcrError::NoLanguage);
+    let ocr = ivred::platform::ocr_with;
 
     // The original: the value is in its text layer and its content streams.
-    let r = verify::check_pdf(&original, &needles, no_ocr, |_| ()).unwrap();
+    let r = verify::check_pdf(&original, &needles, &[], 2, no_ocr, |_| ()).unwrap();
     assert!(!r.ocr_checked);
     let places: Vec<(usize, FoundIn)> = r.findings.iter().map(|f| (f.page, f.found_in)).collect();
     assert!(places.contains(&(0, FoundIn::FileData)), "{places:?}");
@@ -521,7 +523,7 @@ fn verification_finds_values_left_in_the_output() {
     let boxed = boxes_for(&scans, value);
     let out = flatten::flatten(&original, &boxed, 2.0, flatten::Options::default(), |_| ()).unwrap();
     let mut done = Vec::new();
-    let r = verify::check_pdf(&out, &needles, ivred::platform::ocr, |n| done.push(n)).unwrap();
+    let r = verify::check_pdf(&out, &needles, &[], 2, ocr, |n| done.push(n)).unwrap();
     assert_eq!(done, [1, 2]);
     if !r.ocr_checked {
         eprintln!("skipped the OCR half: no OCR language installed");
@@ -533,11 +535,71 @@ fn verification_finds_values_left_in_the_output() {
     let mut leaky = boxes_for(&scans, value);
     leaky[1].boxes.clear();
     let out = flatten::flatten(&original, &leaky, 2.0, flatten::Options::default(), |_| ()).unwrap();
-    let r = verify::check_pdf(&out, &needles, ivred::platform::ocr, |_| ()).unwrap();
-    assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
-    let f = &r.findings[0];
-    assert_eq!((f.item, f.page, f.found_in), (7, 1, FoundIn::Ocr));
-    let (want, got) = (boxed[1].boxes[0], f.rect.expect("OCR findings have a place"));
-    let overlap = got.x < want.right() && want.x < got.right() && got.y < want.bottom() && want.y < got.bottom();
-    assert!(overlap, "found at {got:?}, value at {want:?}");
+    // Read in full and in a single pass (as text pages are), on 1 or 2 threads.
+    for (passes, threads) in [(Passes::Full, 2), (Passes::One, 2), (Passes::One, 1)] {
+        let r = verify::check_pdf(&out, &needles, &[passes; 2], threads, ocr, |_| ()).unwrap();
+        assert_eq!(r.findings.len(), 1, "{passes:?}: {:?}", r.findings);
+        let f = &r.findings[0];
+        assert_eq!((f.item, f.page, f.found_in), (7, 1, FoundIn::Ocr));
+        let (want, got) = (boxed[1].boxes[0], f.rect.expect("OCR findings have a place"));
+        let overlap = got.x < want.right() && want.x < got.right() && got.y < want.bottom() && want.y < got.bottom();
+        assert!(overlap, "found at {got:?}, value at {want:?}");
+    }
+}
+
+/// The re-scan OCRs pages on several threads, each page with the passes
+/// asked for, reports every page once, and stops at an OCR failure.
+#[test]
+fn verification_ocrs_pages_in_parallel_with_their_passes() {
+    init();
+    let pages: Vec<Page> =
+        (0..7).map(|_| Page { width: 300.0, height: 300.0, rotate: 0, lines: &[(20.0, 200.0, "Notes")] }).collect();
+    let bytes = build_pdf(&pages);
+    let needles = [verify::Needle::new(0, "lia.ferri@example.org")];
+    let asked: Vec<Passes> = (0..7).map(|i| if i % 3 == 0 { Passes::Full } else { Passes::One }).collect();
+    let seen = std::sync::Mutex::new(Vec::new());
+    let ocr = |img: &ivred::raster::Rgba, p: Passes| {
+        seen.lock().unwrap().push((img.width, p));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let page = OcrPage { language: "en-US".into(), lines: Vec::new(), passes: Vec::new(), unread: Vec::new() };
+        Ok(page)
+    };
+    let mut done = Vec::new();
+    let r = verify::check_pdf(&bytes, &needles, &asked, 3, ocr, |n| done.push(n)).unwrap();
+    assert!(r.ocr_checked && r.findings.is_empty());
+    assert_eq!(done, (1..=7).collect::<Vec<_>>());
+    let seen = seen.into_inner().unwrap();
+    assert_eq!(seen.len(), 7);
+    let mut modes: Vec<Passes> = seen.iter().map(|s| s.1).collect();
+    let mut want = asked.clone();
+    let key = |p: &Passes| *p == Passes::One;
+    modes.sort_by_key(key);
+    want.sort_by_key(key);
+    assert_eq!(modes, want);
+
+    let failing = |_: &ivred::raster::Rgba, _| Err(OcrError::Failed("engine crashed".into()));
+    let r = verify::check_pdf(&bytes, &needles, &asked, 3, failing, |_| ());
+    assert!(matches!(r, Err(verify::VerifyError::Ocr(OcrError::Failed(_)))));
+}
+
+/// Pages drawn entirely from their text layer are re-scanned with one OCR
+/// pass; pages with images (or anything else the layer doesn't explain) with
+/// every pass.
+#[test]
+fn text_layer_pages_get_one_check_pass() {
+    init();
+    let registry = Registry::with_default_rules();
+    let passes = |bytes: Vec<u8>| {
+        let mut doc = Document::from_pdf("t.pdf".into(), zeroize::Zeroizing::new(bytes.clone()), 1);
+        analyse::pdf_pages(&bytes, |i, r| {
+            doc.set_page_scan(i, r, &registry, |_| true);
+            true
+        })
+        .unwrap();
+        doc.check_passes()
+    };
+    let text = "BT /F1 12 Tf 72 700 Td (Invoice 2024-117 for Lia Ferri) Tj ET\n";
+    assert_eq!(passes(page_with(text)), [Passes::One]);
+    let image = format!("{text}q 200 0 0 100 72 400 cm BI /W 2 /H 2 /CS /G /BPC 8 ID \x00\x7f\x7f\x00 EI Q\n");
+    assert_eq!(passes(page_with(&image)), [Passes::Full]);
 }

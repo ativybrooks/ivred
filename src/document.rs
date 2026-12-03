@@ -1,7 +1,7 @@
 //! An open document (text, image or PDF) and the redaction state the user is editing.
 
 use crate::detect::{Confidence, Match, Registry, Source};
-use crate::ocr::{OcrError, OcrPage, OcrText, covers, same_spot};
+use crate::ocr::{OcrError, OcrPage, OcrText, Passes, covers, same_spot};
 use crate::pdf::PageScan;
 use crate::raster::{PixelRect, Rgba};
 use crate::redact::redact_text;
@@ -51,6 +51,9 @@ pub struct TextLayer {
     pub chars: Vec<(usize, PixelRect)>,
     /// Glyphs without a Unicode mapping (only OCR can read them).
     pub unmapped: usize,
+    /// The text layer accounts for everything drawn on the page (no images,
+    /// no unmapped glyphs, no other text-like ink), so it wasn't OCR'd.
+    pub complete: bool,
 }
 
 pub enum PageState {
@@ -220,12 +223,28 @@ impl Document {
         p.state = match result {
             Ok((scan, ocr)) => {
                 p.size = Some((scan.image.width, scan.image.height));
-                let layer = TextLayer { text: scan.text, chars: scan.chars, unmapped: scan.unmapped };
+                let complete = matches!(&ocr, Ok(p) if crate::analyse::ocr_was_not_needed(p));
+                let layer = TextLayer { text: scan.text, chars: scan.chars, unmapped: scan.unmapped, complete };
                 PageState::Done { layer, ocr: ocr_state(ocr) }
             }
             Err(e) => PageState::Failed(e),
         };
         self.rescan(registry, enabled);
+    }
+
+    /// How each page of this PDF's export is OCR'd by the verification
+    /// re-scan: once for pages drawn entirely from their text layer (the
+    /// export renders clean vector text), every pass for scans, images and
+    /// anything the text layer doesn't explain.
+    pub fn check_passes(&self) -> Vec<Passes> {
+        let Some(body) = self.pdf() else { return Vec::new() };
+        body.pages
+            .iter()
+            .map(|p| match &p.state {
+                PageState::Done { layer, .. } if layer.complete => Passes::One,
+                _ => Passes::Full,
+            })
+            .collect()
     }
 
     /// Re-runs detection. Low-confidence matches start unchecked. Manual

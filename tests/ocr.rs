@@ -125,3 +125,42 @@ fn token_cut_short_by_ocr_is_fully_redacted() {
     }
     assert!(ink > 500, "the token's text was found ({ink} pixels)");
 }
+
+/// The export check OCRs pages on several threads, one engine per call.
+/// Engines running at once must read exactly what one engine reads alone:
+/// same words, same boxes, in every pass.
+#[test]
+fn ocr_on_several_threads_reads_the_same_as_alone() {
+    use ivred::ocr::{OcrPage, Passes};
+    let path = format!("{}/tests/fixtures/ocr_sample.png", env!("CARGO_MANIFEST_DIR"));
+    let image = decode_image(&std::fs::read(path).unwrap()).unwrap();
+    let words = |p: &OcrPage| -> Vec<(String, [i32; 4])> {
+        std::iter::once(&p.lines)
+            .chain(&p.passes)
+            .flatten()
+            .flatten()
+            .map(|w| (w.text.to_string(), [w.rect.x, w.rect.y, w.rect.w, w.rect.h].map(|v| v.round() as i32)))
+            .collect()
+    };
+    for passes in [Passes::Full, Passes::One] {
+        let alone = match ivred::platform::ocr_with(&image, passes) {
+            Err(OcrError::NoLanguage) => return eprintln!("skipped: no OCR language installed"),
+            r => words(&r.unwrap()),
+        };
+        assert!(!alone.is_empty());
+        let together: Vec<Vec<_>> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..6)
+                .map(|_| {
+                    s.spawn(|| {
+                        (0..3).map(|_| words(&ivred::platform::ocr_with(&image, passes).unwrap())).collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(together.len(), 18);
+        for reading in together {
+            assert_eq!(reading, alone, "{passes:?}");
+        }
+    }
+}

@@ -14,9 +14,12 @@
 //! reading that is slightly off still counts as readable.
 
 use crate::document::{Document, UNREAD_RULE};
-use crate::ocr::{OcrError, OcrPage, OcrText};
+use crate::fold::normalize;
+use crate::ocr::{OcrError, OcrPage, OcrText, Passes};
 use crate::pdf::{self, PdfError};
 use crate::raster::{PixelRect, Rgba};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, mpsc};
 use zeroize::Zeroizing;
 
 /// Normalised values shorter than this are only matched as whole words
@@ -130,42 +133,6 @@ fn url_specific_part(url: &str) -> &str {
     &url[from..]
 }
 
-/// `s` folded for comparison, plus, per byte of the result, the byte range
-/// of `s` it came from.
-fn normalize(s: &str) -> (Zeroizing<String>, Vec<std::ops::Range<usize>>) {
-    let mut out = Zeroizing::new(String::with_capacity(s.len()));
-    let mut map = Vec::with_capacity(s.len());
-    let mut chars = s.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        let mut end = i + c.len_utf8();
-        let lower = c.to_lowercase().next().unwrap_or(c);
-        let folded = match lower {
-            // "rn" read for "m", and back.
-            'r' if chars.peek().is_some_and(|(_, n)| n.eq_ignore_ascii_case(&'n')) => {
-                let (j, n) = chars.next().expect("peeked");
-                end = j + n.len_utf8();
-                'm'
-            }
-            'o' | 'ò' | 'ó' | 'ô' | 'ö' | 'õ' | 'ø' => '0',
-            'i' | 'l' | '|' | '!' | 'ì' | 'í' | 'î' | 'ï' => '1',
-            's' => '5',
-            'b' => '8',
-            'z' => '2',
-            'à' | 'á' | 'â' | 'ä' | 'ã' | 'å' => 'a',
-            'è' | 'é' | 'ê' | 'ë' => 'e',
-            'ù' | 'ú' | 'û' | 'ü' => 'u',
-            'ç' => 'c',
-            'ñ' => 'n',
-            c if c.is_alphanumeric() || c == '@' => c,
-            // Spaces, separators, punctuation, NULs of UTF-16 text.
-            _ => continue,
-        };
-        out.push(folded);
-        map.extend(std::iter::repeat_n(i..end, folded.len_utf8()));
-    }
-    (out, map)
-}
-
 /// Byte ranges of `text` where `needle` is found.
 fn find(text: &str, needle: &Needle) -> Vec<std::ops::Range<usize>> {
     let (hay, map) = normalize(text);
@@ -245,12 +212,29 @@ pub fn check_image(
     Ok(report)
 }
 
-/// Checks a PDF written by [`crate::flatten`]. `progress` gets the number of
-/// pages checked.
+/// Most OCR engines a PDF check runs at once. Measured on a 20-page scan
+/// (12 logical CPUs): 91 s on 1 thread, 35 s on 4, 28 s on 6, 25 s on 8.
+/// Past 6 the gain is small while memory keeps growing (every engine holds
+/// upscaled copies of its page).
+const MAX_OCR_THREADS: usize = 6;
+
+/// How many pages are OCR'd at once: half the logical CPUs (the rest keep
+/// the window and other programs responsive), at most [`MAX_OCR_THREADS`].
+pub fn ocr_threads() -> usize {
+    (std::thread::available_parallelism().map_or(2, |n| n.get()) / 2).clamp(1, MAX_OCR_THREADS)
+}
+
+/// Checks a PDF written by [`crate::flatten`]. `passes[i]` is how page `i`
+/// is OCR'd (see [`Document::check_passes`]); `ocr` must be callable from
+/// several threads, since up to `threads` pages are OCR'd at once. Pages are
+/// rendered one at a time on the calling thread, so at most `threads + 1`
+/// page images exist at once. `progress` gets the number of pages checked.
 pub fn check_pdf(
     output: &[u8],
     needles: &[Needle],
-    ocr: impl Fn(&Rgba) -> Result<OcrPage, OcrError>,
+    passes: &[Passes],
+    threads: usize,
+    ocr: impl Fn(&Rgba, Passes) -> Result<OcrPage, OcrError> + Sync,
     mut progress: impl FnMut(usize),
 ) -> Result<Report, VerifyError> {
     let mut report = Report { findings: Vec::new(), ocr_checked: true };
@@ -262,19 +246,76 @@ pub fn check_pdf(
         search(&data, needles, 0, FoundIn::FileData, &mut report.findings);
     }
     let pages = pdf::page_count(output)?;
-    for i in 0..pages {
-        let layer = pdf::page_text(output, i)?;
-        search(&layer.text, needles, i, FoundIn::TextLayer, &mut report.findings);
-        if report.ocr_checked {
-            let image = pdf::render_page(output, i, crate::analyse::ANALYSIS_DPI)?;
-            match ocr(&image) {
-                Ok(reading) => search_ocr(&reading, needles, i, &mut report.findings),
-                Err(OcrError::NoLanguage) => report.ocr_checked = false,
-                Err(e) => return Err(VerifyError::Ocr(e)),
-            }
+    let stop = AtomicBool::new(false);
+    let mut failure = None;
+    let mut done = 0;
+    // Rendezvous: a page is rendered only when a worker is free for it.
+    let (jobs, queue) = mpsc::sync_channel::<(usize, Rgba, Passes)>(0);
+    let queue = Mutex::new(queue);
+    let (results, readings) = mpsc::channel();
+    std::thread::scope(|s| -> Result<(), VerifyError> {
+        for _ in 0..threads.max(1) {
+            let (queue, results, stop, ocr) = (&queue, results.clone(), &stop, &ocr);
+            s.spawn(move || {
+                loop {
+                    let job = queue.lock().map_or(None, |q| q.recv().ok());
+                    let Some((i, image, p)) = job else { break };
+                    if stop.load(Ordering::Relaxed) {
+                        continue; // drain without reading
+                    }
+                    let reading = ocr(&image, p);
+                    drop(image);
+                    if results.send((i, reading)).is_err() {
+                        break;
+                    }
+                }
+            });
         }
-        progress(i + 1);
+        drop(results);
+        let mut handle = |(i, reading): (usize, Result<OcrPage, OcrError>), report: &mut Report| {
+            match reading {
+                Ok(r) => search_ocr(&r, needles, i, &mut report.findings),
+                Err(OcrError::NoLanguage) => report.ocr_checked = false,
+                Err(e) => {
+                    failure.get_or_insert(VerifyError::Ocr(e));
+                    stop.store(true, Ordering::Relaxed);
+                }
+            }
+            done += 1;
+            progress(done);
+        };
+        let mut sent = 0;
+        for i in 0..pages {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let layer = pdf::page_text(output, i)?;
+            search(&layer.text, needles, i, FoundIn::TextLayer, &mut report.findings);
+            drop(layer);
+            while let Ok(r) = readings.try_recv() {
+                handle(r, &mut report);
+            }
+            if !report.ocr_checked {
+                handle((i, Err(OcrError::NoLanguage)), &mut report);
+                continue;
+            }
+            let image = pdf::render_page(output, i, crate::analyse::ANALYSIS_DPI)?;
+            let p = passes.get(i).copied().unwrap_or(Passes::Full);
+            if jobs.send((i, image, p)).is_err() {
+                break;
+            }
+            sent += 1;
+        }
+        drop(jobs);
+        for r in readings.iter().take(sent) {
+            handle(r, &mut report);
+        }
+        Ok(())
+    })?;
+    if let Some(e) = failure {
+        return Err(e);
     }
+    report.findings.sort_by_key(|f| f.page);
     Ok(report)
 }
 

@@ -506,6 +506,7 @@ impl IvredApp {
         let format = formats.get(index).copied().unwrap_or(preferred);
 
         let needles = verify::needles(doc);
+        let passes = doc.check_passes();
         if let Some(body) = doc.pdf() {
             let pages: Vec<flatten::PageBoxes> = (0..body.pages.len())
                 .map(|i| flatten::PageBoxes {
@@ -518,8 +519,11 @@ impl IvredApp {
                 let out = flatten::flatten(&bytes, &pages, pad, options, |n| progress(Stage::Writing, n))
                     .map_err(|e| e.to_string())?;
                 drop(bytes);
-                let report = verify::check_pdf(&out, &needles, platform::ocr, |n| progress(Stage::Checking, n))
-                    .map_err(|e| e.to_string())?;
+                let threads = verify::ocr_threads();
+                let report = verify::check_pdf(&out, &needles, &passes, threads, platform::ocr_with, |n| {
+                    progress(Stage::Checking, n)
+                })
+                .map_err(|e| e.to_string())?;
                 Ok(Checked { bytes: out, image: None, report })
             });
         }

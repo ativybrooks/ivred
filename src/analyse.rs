@@ -49,6 +49,13 @@ fn not_needed() -> OcrPage {
     OcrPage { language: String::new(), lines: Vec::new(), passes: Vec::new(), unread: Vec::new() }
 }
 
+/// Whether `page` is the result for a page that wasn't OCR'd because its
+/// text layer accounts for everything drawn on it. (A real OCR result always
+/// names its language.)
+pub fn ocr_was_not_needed(page: &OcrPage) -> bool {
+    page.language.is_empty() && page.lines.is_empty() && page.passes.is_empty()
+}
+
 /// Adds the OCR of each embedded image, run on its own crop (its own
 /// background and text size, as for a standalone image), to the page's OCR
 /// as extra readings; unread areas inside images come from the crops. With

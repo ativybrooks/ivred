@@ -26,14 +26,24 @@ use std::time::Instant;
 const PADDING: f32 = 3.0;
 
 /// Export settings (the app's defaults unless given on the command line).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Settings {
     pub flatten: flatten::Options,
     pub hide_length: bool,
+    /// Pages OCR'd at once by a PDF's verification. Files already run in
+    /// parallel, so 1 by default; the app uses [`verify::ocr_threads`].
+    pub verify_threads: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { flatten: flatten::Options::default(), hide_length: false, verify_threads: 1 }
+    }
 }
 
 impl Settings {
-    /// `--dpi N`, `--jpeg` or `--lossless` (default: smaller per page), `--hide-length`.
+    /// `--dpi N`, `--jpeg` or `--lossless` (default: smaller per page), `--hide-length`,
+    /// `--verify-threads N`.
     pub fn from_args(args: &[String]) -> Result<Self, String> {
         let mut s = Self::default();
         let mut it = args.iter();
@@ -46,6 +56,10 @@ impl Settings {
                 "--lossless" => s.flatten.images = flatten::PageImages::Lossless,
                 "--jpeg" => s.flatten.images = flatten::PageImages::Jpeg,
                 "--hide-length" => s.hide_length = true,
+                "--verify-threads" => {
+                    let n = it.next().and_then(|v| v.parse().ok()).filter(|n| (1..=64).contains(n));
+                    s.verify_threads = n.ok_or("--verify-threads takes a number from 1 to 64")?;
+                }
                 other => return Err(format!("unknown option {other}")),
             }
         }
@@ -110,7 +124,7 @@ fn checked(rep: &mut FileReport, report: &verify::Report, started: Instant) -> b
     report.findings.is_empty()
 }
 
-fn process(path: &Path, out_dir: &Path, registry: &Registry, settings: Settings) -> FileReport {
+fn process(path: &Path, out_dir: &Path, registry: &Registry, settings: &Settings) -> FileReport {
     let file = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let start = Instant::now();
     let mut rep = FileReport {
@@ -212,7 +226,9 @@ fn process(path: &Path, out_dir: &Path, registry: &Registry, settings: Settings)
                     rep.output_bytes = out.len();
                     rep.export_millis = export_start.elapsed().as_millis();
                     let t = Instant::now();
-                    let report = verify::check_pdf(&out, &verify::needles(&doc), crate::platform::ocr, |_| ())
+                    let (needles, passes) = (verify::needles(&doc), doc.check_passes());
+                    let threads = settings.verify_threads;
+                    let report = verify::check_pdf(&out, &needles, &passes, threads, crate::platform::ocr_with, |_| ())
                         .map_err(|e| e.to_string())?;
                     if checked(&mut rep, &report, t) {
                         std::fs::write(out_dir.join(export::suggested_name(&file, Format::Pdf)), &*out)
@@ -289,7 +305,9 @@ fn write_reports(out_dir: &Path, reports: &[FileReport]) -> Result<(), String> {
         let _ = writeln!(
             j,
             "{{\"file\":{},\"kind\":\"{}\",\"error\":{},\"millis\":{},\"language\":{},\"counts\":{{{}}},\
-             \"low_confidence\":{},\"unread\":{},\"dpi\":{},\"pages\":[{}],\"page_errors\":{},             \"output_bytes\":{},\"export_millis\":{},\"still_readable\":{},\"verify_millis\":{},             \"verify_ocr\":{},\"detections\":[{}]}}{}",
+             \"low_confidence\":{},\"unread\":{},\"dpi\":{},\"pages\":[{}],\"page_errors\":{},\
+             \"output_bytes\":{},\"export_millis\":{},\"still_readable\":{},\"verify_millis\":{},\
+             \"verify_ocr\":{},\"detections\":[{}]}}{}",
             json_str(&r.file),
             r.kind,
             r.error.as_deref().map_or("null".into(), json_str),
@@ -376,7 +394,7 @@ pub fn run(in_dir: &Path, out_dir: &Path, settings: Settings) -> Result<String, 
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(path) = files.get(i) else { break };
-                    let rep = process(path, out_dir, &registry, settings);
+                    let rep = process(path, out_dir, &registry, &settings);
                     results.lock().expect("no panics while locked")[i] = Some(rep);
                 }
             });

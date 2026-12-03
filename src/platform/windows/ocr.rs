@@ -5,7 +5,7 @@
 //! `crate::ocr::recognize_robust`. Pixel copies handed to WinRT are
 //! overwritten with zeros once recognition is done.
 
-use crate::ocr::{OcrError, OcrPage, OcrWord, Recognizer, recognize_robust};
+use crate::ocr::{OcrError, OcrPage, OcrWord, Passes, Recognizer};
 use crate::raster::{PixelRect, Rgba};
 use windows::Graphics::Imaging::{BitmapBufferAccessMode, BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
@@ -25,7 +25,9 @@ struct WinOcr {
     max: u32,
 }
 
-pub fn ocr(img: &Rgba) -> Result<OcrPage, OcrError> {
+/// Each call creates its own engine, so calls on different threads never
+/// share one.
+pub fn ocr(img: &Rgba, passes: Passes) -> Result<OcrPage, OcrError> {
     // SAFETY: initialises COM for this worker thread; harmless if already done.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
 
@@ -33,7 +35,7 @@ pub fn ocr(img: &Rgba) -> Result<OcrPage, OcrError> {
     let engine = OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_| OcrError::NoLanguage)?;
     let language = engine.RecognizerLanguage().and_then(|l| l.LanguageTag()).map_err(failed)?.to_string_lossy();
     let max = OcrEngine::MaxImageDimension().map_err(failed)?;
-    recognize_robust(&WinOcr { engine, language, max }, img)
+    crate::ocr::recognize(&WinOcr { engine, language, max }, img, passes)
 }
 
 impl Recognizer for WinOcr {
