@@ -118,6 +118,10 @@ fn patterns(value: &str) -> Vec<Pattern> {
         && rest.iter().all(|w| w.bytes().all(|b| b.is_ascii_digit() || b == b'-' || b == b'.'))
     {
         forms.push(Zeroizing::new(rest.join(" ")));
+        // And with the other international prefix: "+39" is "0039".
+        let code = first.trim_start_matches('+').trim_start_matches("00");
+        let other = if first.starts_with('+') { format!("00{code}") } else { format!("+{code}") };
+        forms.push(Zeroizing::new(format!("{other} {}", rest.join(" "))));
     }
     forms.iter().filter_map(|f| Pattern::new(f)).collect()
 }
@@ -146,7 +150,7 @@ impl Rule for MyInfo {
         "My info"
     }
 
-    fn find(&self, text: &str, _source: Source) -> Vec<Finding> {
+    fn find(&self, text: &str, source: Source) -> Vec<Finding> {
         if self.patterns.is_empty() {
             return Vec::new();
         }
@@ -160,7 +164,7 @@ impl Rule for MyInfo {
                 if hay.digit[r.start] && text[..bytes.start].ends_with('+') {
                     bytes.start -= 1;
                 }
-                if crate::detect::util::standalone(text, &bytes, is_word) {
+                if standalone(text, &bytes, source) {
                     hits.push((cost, bytes));
                 }
             }
@@ -176,6 +180,19 @@ impl Rule for MyInfo {
         out.sort_by_key(|f| f.range.start);
         out
     }
+}
+
+/// `range` of `text` is not part of a longer word. OCR sometimes joins two
+/// words whose boxes nearly touch ("diViale"), so in OCR text a change from
+/// lower to upper case also counts as a word boundary.
+fn standalone(text: &str, range: &Range<usize>, source: Source) -> bool {
+    use crate::detect::util::{char_after, char_before};
+    let camel = |a: Option<char>, b: Option<char>| {
+        source == Source::Ocr && a.is_some_and(char::is_lowercase) && b.is_some_and(char::is_uppercase)
+    };
+    let (before, first) = (char_before(text, range.start), char_after(text, range.start));
+    let (last, after) = (char_before(text, range.end), char_after(text, range.end));
+    (!before.is_some_and(is_word) || camel(before, first)) && (!after.is_some_and(is_word) || camel(last, after))
 }
 
 const NEVER: u32 = u32::MAX / 2;
@@ -286,7 +303,8 @@ mod tests {
         let r = rule(&["+39 333 1234567", "AB1234567"]);
         assert_eq!(found(&r, "tel. +39 333 1234567"), ["+39 333 1234567"]);
         assert_eq!(found(&r, "cell 333-123-4567"), ["333-123-4567"]);
-        assert_eq!(found(&r, "0039 3331234567"), ["3331234567"]);
+        assert_eq!(found(&r, "0039 3331234567"), ["0039 3331234567"]);
+        assert_eq!(found(&r, "0039-333-1234567"), ["0039-333-1234567"]);
         assert!(found(&r, "+39 333 1239567").is_empty(), "one digit changed is another number");
         assert!(found(&r, "+39 333 123456").is_empty(), "a digit missing");
         assert!(found(&r, "AB1234568").is_empty());
@@ -298,6 +316,12 @@ mod tests {
         let r = rule(&["Mario Rossi", "Ugo"]);
         assert!(found(&r, "Mario Rossini").is_empty());
         assert!(found(&r, "Hugo").is_empty());
+        // OCR joins words whose boxes nearly touch; a case change still
+        // separates them there, but not in real text.
+        assert!(found(&r, "perMario Rossi").is_empty());
+        let ocr: Vec<&str> =
+            r.find("perMario Rossi", Source::Ocr).into_iter().map(|f| &"perMario Rossi"[f.range]).collect();
+        assert_eq!(ocr, ["Mario Rossi"]);
         assert!(found(&r, "Mario Bianchi").is_empty());
         assert!(found(&r, "Luigi Rossi").is_empty());
     }

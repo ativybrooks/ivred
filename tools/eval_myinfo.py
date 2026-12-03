@@ -50,8 +50,10 @@ def place(truth, rep, item):
         return (lambda dets: coverage_ranges(s, e, [tuple(d["range"]) for d in dets]),
                 lambda d: coverage_ranges(s, e, [tuple(d["range"])]) > 0)
     bbox, page = item["bbox"], item.get("page", 0)
-    if truth["kind"] == "pdf":
+    if truth["kind"] == "pdf" and isinstance(truth["pages"], list):
         bbox = pdf_box(truth, item, rep["dpi"])
+    elif truth["kind"] == "pdf":  # unrotated pages, box in points from the top-left
+        bbox = [v * rep["dpi"] / 72.0 for v in bbox]
     return (lambda dets: coverage_boxes(bbox, [b for d in dets if d["page"] == page for b in d["boxes"]]),
             lambda d: d["page"] == page and coverage_boxes(bbox, d["boxes"]) > 0.3)
 
