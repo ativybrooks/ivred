@@ -6,7 +6,10 @@ git-ignored):
   secrets/  documents with random secrets that have NO known prefix
             (base62, base64, hex and url-safe tokens, 16-64 characters) in
             realistic places: .env and config files, JSON, YAML, shell
-            exports, Authorization headers, URL query parameters, prose.
+            exports, Authorization headers, URL query parameters, prose;
+            and people's random passwords (10-16 characters with symbols)
+            in prose with no label, which the detector is not expected to
+            find (reported separately).
             Truth beside each file, category "entropy", byte ranges.
   normal/   documents with no secrets at all, full of things that look
             random but aren't: identifiers, file paths, URLs, UUIDs, git
@@ -55,6 +58,14 @@ def short_secret(rng):
     return "base62", rand(rng, B62, rng.randint(16, 19))
 
 
+def password(rng):
+    """A person's random password: 10-16 characters, with symbols."""
+    while True:
+        pw = rand(rng, B62 + "!@#$%&*?", rng.randint(10, 16))
+        if any(c in "!@#$%&*?" for c in pw) and any(c.isdigit() for c in pw):
+            return "password", pw
+
+
 def secret_doc(fake, rng):
     """[(text, None) | (text, kind)] parts."""
     parts = []
@@ -91,8 +102,11 @@ def secret_doc(fake, rng):
         elif style == "url":
             param = rng.choice(["token", "access_token", "api_key", "key", "sig", "secret"])
             line(f"https://{fake.domain_name()}/{fake.word()}?user={fake.user_name()}&{param}=", value)
-        else:
+        elif rng.random() < 0.5:
             line(f"{fake.sentence()} The new key for {fake.company()} is ", value, f". {fake.sentence()}\n")
+        else:
+            # No label at all: a password handed over in prose.
+            line(f"{fake.sentence()} Per {fake.company()} usa ", password(rng), f" da domani. {fake.sentence()}\n")
     return parts
 
 

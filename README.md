@@ -272,6 +272,29 @@ text that no pass can read is now sometimes dismissed as noise. The tables
 above were measured on a regenerated, larger set and are not directly
 comparable to those before/after figures.
 
+**Random-looking strings** (always low confidence, unticked), measured
+with `tools/eval_entropy.py` on generated text: 120 files with 428 fake
+secrets that have no known prefix, in `.env`, JSON, YAML, shell exports,
+`Authorization` headers, URL parameters and prose. Of the 394 tokens and
+keys, 130 are already found by a specific rule (labelled passwords, API
+keys); the detector flags **98.1%** (259 of 264) of the rest: base64,
+hex and URL-safe tokens 100%, base62 95.6%. The misses are 16–19-character
+tokens in prose with no label. People's passwords handed over in prose with
+no label (`usa Kp9!xL2v@Q7 da domani`, 34 of them) are **not** flagged:
+10–16 characters are too short to tell from ordinary words and codes.
+
+| Normal text, no secrets | Documents | Flags | Per 20 documents |
+|---|---:|---:|---:|
+| Generated code, config, logs, lock files, HTML, invoices | 200 | 0 | 0 |
+| The 215 synthetic test files (outside the planted secrets) | 215 | 0 | 0 |
+| FUNSD scanned forms | 199 | 1 | 0.10 |
+| SROIE receipt photos | 639 | 0 | 0 |
+
+The one false positive is OCR text right after the word "KEY" on a form
+("KEY WORDS: …"). Identifiers, file paths, URLs, UUIDs, commit and
+sha256 hashes, `sha512-` integrity values and base64 images in the
+generated code produced no flags.
+
 Synthetic data is cleaner than the real world in some ways and harsher in
 others; treat these numbers as a regression baseline, not a guarantee.
 
@@ -300,6 +323,11 @@ others; treat these numbers as a regression baseline, not a guarantee.
   real flags on blurred images (see *How well it works*).
 - **Blurred, downscaled and very small text is weak.** See the recall numbers
   above.
+- **Unlabelled passwords and keys in scans are not found.** A random
+  password with no `password:`-style label next to it is not flagged, and in
+  images a random-looking token is flagged only after a key, secret, token or
+  password label (OCR misreads look random too). Add your own passwords to
+  [My info](#my-info) if they might appear.
 - **Scanned pages in PDFs rely on OCR and are much weaker than text.** On the
   synthetic PDF set, values in a PDF's text layer and form fields are found
   100% of the time. Values inside images are not:
