@@ -5,7 +5,9 @@
 use ivred::analyse;
 use ivred::detect::{Registry, Source};
 use ivred::flatten;
+use ivred::ocr::OcrError;
 use ivred::pdf::{self, PdfError};
+use ivred::verify::{self, FoundIn};
 
 fn init() {
     let dll = pdf::vendored_dll();
@@ -491,4 +493,51 @@ fn flatten_refuses_boxes_for_another_document() {
     let original = a4(&[(72.0, 700.0, "one page")]);
     let err = flatten::flatten(&original, &[], 0.0, flatten::Options::default(), |_| ()).unwrap_err();
     assert!(matches!(err, flatten::FlattenError::PageMismatch));
+}
+
+/// M5: the verification re-scan finds a ticked value still in the output:
+/// in a PDF's text layer and streams, or by OCR of the flattened pages (on
+/// the right page, at the value's spot). A properly boxed export passes.
+#[test]
+fn verification_finds_values_left_in_the_output() {
+    init();
+    let value = "lia.ferri@example.org";
+    let original = build_pdf(&[
+        Page { width: 595.0, height: 842.0, rotate: 0, lines: &[(72.0, 700.0, "Contact"), (150.0, 700.0, value)] },
+        Page { width: 595.0, height: 842.0, rotate: 0, lines: &[(72.0, 500.0, "Reach me at"), (200.0, 500.0, value)] },
+    ]);
+    let needles = [verify::Needle::new(7, value)];
+    let no_ocr = |_: &ivred::raster::Rgba| Err(OcrError::NoLanguage);
+
+    // The original: the value is in its text layer and its content streams.
+    let r = verify::check_pdf(&original, &needles, no_ocr, |_| ()).unwrap();
+    assert!(!r.ocr_checked);
+    let places: Vec<(usize, FoundIn)> = r.findings.iter().map(|f| (f.page, f.found_in)).collect();
+    assert!(places.contains(&(0, FoundIn::FileData)), "{places:?}");
+    assert!(places.contains(&(0, FoundIn::TextLayer)) && places.contains(&(1, FoundIn::TextLayer)), "{places:?}");
+    assert!(r.findings.iter().all(|f| f.item == 7));
+
+    let scans = all_scans(&original);
+    let boxed = boxes_for(&scans, value);
+    let out = flatten::flatten(&original, &boxed, 2.0, flatten::Options::default(), |_| ()).unwrap();
+    let mut done = Vec::new();
+    let r = verify::check_pdf(&out, &needles, ivred::platform::ocr, |n| done.push(n)).unwrap();
+    assert_eq!(done, [1, 2]);
+    if !r.ocr_checked {
+        eprintln!("skipped the OCR half: no OCR language installed");
+        return;
+    }
+    assert!(r.findings.is_empty(), "boxed export flagged: {:?}", r.findings);
+
+    // The box on page 2 left out: found there, by OCR, where the value is.
+    let mut leaky = boxes_for(&scans, value);
+    leaky[1].boxes.clear();
+    let out = flatten::flatten(&original, &leaky, 2.0, flatten::Options::default(), |_| ()).unwrap();
+    let r = verify::check_pdf(&out, &needles, ivred::platform::ocr, |_| ()).unwrap();
+    assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
+    let f = &r.findings[0];
+    assert_eq!((f.item, f.page, f.found_in), (7, 1, FoundIn::Ocr));
+    let (want, got) = (boxed[1].boxes[0], f.rect.expect("OCR findings have a place"));
+    let overlap = got.x < want.right() && want.x < got.right() && got.y < want.bottom() && want.y < got.bottom();
+    assert!(overlap, "found at {got:?}, value at {want:?}");
 }
