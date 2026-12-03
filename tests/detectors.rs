@@ -117,3 +117,20 @@ fn high_confidence_overlap_does_not_hide_low_confidence_match() {
     let matches = Registry::with_default_rules().scan(text, Source::Text, |_| true);
     assert!(matches.iter().any(|m| m.rule_id == "iban" && m.confidence == Confidence::Low), "{matches:?}");
 }
+
+/// Random-looking strings are only flagged where no specific rule matched:
+/// a known token, a labelled password or a JWT is reported by its own rule,
+/// even when the catch-all match would reach past it.
+#[test]
+fn random_strings_never_duplicate_a_specific_rule() {
+    let text = "token ghp_R7kQ2mXv9LpT4zWb8NcY3hJs6dFa1GuE5oKi/Xq7vL2pT9mRk\n\
+                db_password: Kp9xL2vQ7mZt4RwBz8Yc\n\
+                auth eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U\n\
+                other Xq7vL2pT9mRk4sWzA1bN8cYd\n";
+    let matches = Registry::with_default_rules().scan(text, Source::Text, |_| true);
+    let got: Vec<_> = matches.iter().map(|m| (m.rule_id, &text[m.range.clone()])).collect();
+    let entropy: Vec<_> = got.iter().filter(|(r, _)| *r == "entropy").map(|(_, s)| *s).collect();
+    assert_eq!(entropy, ["Xq7vL2pT9mRk4sWzA1bN8cYd"], "{got:#?}");
+    assert!(got.iter().any(|(r, _)| *r == "password"), "{got:#?}");
+    assert_eq!(got.iter().filter(|(r, _)| *r == "api_keys").count(), 2, "{got:#?}");
+}

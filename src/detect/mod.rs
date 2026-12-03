@@ -68,6 +68,10 @@ pub struct Registry {
     rules: Vec<Box<dyn Rule>>,
 }
 
+/// Rules that only flag what no specific rule found. They run last, and a
+/// match of theirs is dropped when it overlaps any other match.
+const CATCH_ALL: [&str; 1] = ["entropy"];
+
 impl Registry {
     pub fn new(rules: Vec<Box<dyn Rule>>) -> Self {
         Self { rules }
@@ -139,11 +143,13 @@ impl Registry {
         // may partly overlap a high-confidence one: it is kept (unchecked) so
         // e.g. a phone-like run inside an IBAN with a typo can't hide the IBAN.
         // It is only dropped when a high-confidence match fully covers it.
+        // Catch-all rules (random-looking strings) give way to any match of
+        // another rule they touch: that string is already caught.
         let overlaps = |a: &Range<usize>, b: &Range<usize>| a.start < b.end && b.start < a.end;
         let mut accepted: Vec<(&'static str, Finding)> = Vec::new();
         for (_, id, f) in all {
             let conflict = accepted.iter().any(|(_, g)| {
-                if g.confidence == f.confidence {
+                if CATCH_ALL.contains(&id) || g.confidence == f.confidence {
                     overlaps(&f.range, &g.range)
                 } else {
                     g.range.start <= f.range.start && f.range.end <= g.range.end
