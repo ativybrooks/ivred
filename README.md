@@ -4,7 +4,7 @@
 
 # ivred
 
-**Find and black out sensitive data in screenshots and text files, offline.**
+**Find and black out sensitive data in screenshots, PDFs and text files, offline.**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/ativybrooks/ivred/ci.yml?branch=master&label=CI)](https://github.com/ativybrooks/ivred/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/ativybrooks/ivred?label=release)](https://github.com/ativybrooks/ivred/releases/latest)
@@ -25,7 +25,7 @@ Nothing leaves your computer. No account, no internet, no tracking.
     <img src="docs/hero-light.png" width="900" alt="A fake support ticket before and after ivred: email, phone, IBAN, card number, codice fiscale, VAT number, password and GitHub token covered by black boxes">
   </picture>
   <br>
-  <sub>Fake data, redacted by ivred itself with default settings. Names aren't detected yet (planned for v2); you can box them by hand.</sub>
+  <sub>Fake data, redacted by ivred itself with default settings. Names are found only when you add them to My info; you can also box them by hand.</sub>
 </p>
 
 <p align="center">
@@ -46,25 +46,25 @@ Nothing leaves your computer. No account, no internet, no tracking.
 
 <table>
 <tr>
-<td width="33%" valign="top"><b>Images and text</b><br>Screenshots and scans (PNG, JPG, WebP, BMP) read with the built-in Windows OCR; TXT, MD, CSV, JSON and LOG files.</td>
-<td width="33%" valign="top"><b>Automatic detection</b><br>IBANs, cards, codice fiscale, P.IVA, emails, phones, API keys, passwords, combo lists, wallets, IPs, URLs, random-looking tokens. Checksums cut false alarms.</td>
+<td width="33%" valign="top"><b>Images, PDFs and text</b><br>Screenshots and scans (PNG, JPG, WebP, BMP) read with the built-in Windows OCR; PDFs (text, form fields and scanned pages); TXT, MD, CSV, JSON and LOG files.</td>
+<td width="33%" valign="top"><b>Automatic detection</b><br>IBANs, cards, codice fiscale, P.IVA, emails, phones, API keys, passwords, combo lists, wallets, IPs, URLs, random-looking tokens, plus your own details in My info. Every copy of a ticked value is found too. Checksums cut false alarms.</td>
 <td width="33%" valign="top"><b>You stay in control</b><br>Untick what you want to keep, drag to add boxes. Doubtful matches and text OCR could not read are shown for review.</td>
 </tr>
 <tr>
-<td valign="top"><b>Real redaction</b><br>Black boxes burned into the pixels, text replaced with █. Images re-encoded so no metadata survives.</td>
+<td valign="top"><b>Real redaction, checked</b><br>Black boxes burned into the pixels, text replaced with █, PDFs rebuilt from page images. Every output is re-read before it is saved; if a ticked value can still be read, nothing is saved.</td>
 <td valign="top"><b>Private by design</b><br>No network code, nothing saved but your exports, settings and encrypted My info, hidden from screen capture, clipboard kept out of history.</td>
-<td valign="top"><b>Tiny and portable</b><br>One ~7 MB exe. No installer, no account, no runtime to install.</td>
+<td valign="top"><b>Small and portable</b><br>A zip with the exe and the PDF engine (pdfium.dll). No installer, no account, no runtime to install.</td>
 </tr>
 </table>
 
 ## Quick start
 
-1. **Download** `ivred-vX.Y.Z-windows-x64.exe` from the [latest release](https://github.com/ativybrooks/ivred/releases/latest) and run it. Nothing to install ([SmartScreen warning?](#download-and-verify)).
-2. **Open, drop or paste** (Ctrl+V) a screenshot or a text file.
+1. **Download** `ivred-vX.Y.Z-windows-x64.zip` from the [latest release](https://github.com/ativybrooks/ivred/releases/latest), [check it](#download-and-verify), extract it anywhere and run `ivred.exe`. Nothing to install. Keep `pdfium.dll` next to `ivred.exe`: without it PDFs are switched off.
+2. **Open, drop or paste** (Ctrl+V) a screenshot, a PDF or a text file.
 3. **Review** the Detected panel, then **Export** (Ctrl+S) a redacted copy or **Copy** (Ctrl+C) it.
 
 > [!IMPORTANT]
-> OCR can miss text. ivred flags what it could not read, but always look at the image before sharing it.
+> OCR can miss text. ivred flags what it could not read, but always look at the image or scanned page before sharing it.
 
 <p align="center">
   <img src="docs/screenshots/image.png" width="900" alt="The ivred window with a redacted support ticket and the Detected panel">
@@ -75,16 +75,8 @@ Nothing leaves your computer. No account, no internet, no tracking.
 - **Fully offline.** No networking code at all: networking, TLS, DNS,
   telemetry and auto-update crates are banned at build time with
   [cargo-deny](deny.toml), checked in CI.
-- **Two small files besides your exports, and nothing else.** No logs,
-  cache, temp files or "recent files" (the Open and Save dialogs are told not
-  to add to Windows' recent lists). In `%APPDATA%\ivred\`:
-  - `settings.txt`, plain text, exactly these options: box padding, Hide
-    length, PDF export resolution and page format, and which detection rules
-    are switched off. Never file names, folders or anything from a document.
-    Delete it to reset the settings.
-  - `myinfo.bin`, only if you save [My info](#my-info): your entries,
-    encrypted for your Windows user (see below). "Delete everything" in the
-    My info window removes it.
+- **Two small files besides your exports, and nothing else.** See
+  [What ivred saves](#what-ivred-saves).
 - **Originals are never modified.** Export always writes a new file
   (`name_redacted.ext`) and refuses to overwrite the original.
 - **Real redaction.** Boxes are burned into the pixels; images are re-encoded
@@ -112,30 +104,56 @@ Nothing leaves your computer. No account, no internet, no tracking.
   pixel buffers are zeroed when a document is closed. Some copies are outside
   ivred's control; see Limitations below.
 
+## What ivred saves
+
+Only these, and nothing else: no logs, cache, temp files or "recent files"
+(the Open and Save dialogs are told not to add to Windows' recent lists).
+
+| What | Where | Contents |
+|---|---|---|
+| Your exports | Where you choose (default: next to the original, as `name_redacted.ext`) | The redacted copy. Never overwrites the original. |
+| `settings.txt` | `%APPDATA%\ivred\` | Plain text, exactly these options: box padding, Hide length, PDF export resolution and page format, and which detection rules are switched off. Never file names, folders or anything from a document. Delete it to reset the settings. |
+| `myinfo.bin` | `%APPDATA%\ivred\` | Only if you save [My info](#my-info): your entries, encrypted with Windows DPAPI for your Windows user (see Limitations). "Delete everything" in the My info window removes it. |
+
+Both files in `%APPDATA%\ivred\` are written to a temporary file next to
+them and renamed into place, so a crash never leaves half a file. Copy
+(Ctrl+C) puts the redacted image or text on the clipboard, kept out of
+clipboard history. The capture-protection switch in Settings is not saved:
+it is on every time ivred starts.
+
 ## Download and verify
+
+Each release is one zip, `ivred-vX.Y.Z-windows-x64.zip`, with a folder
+holding:
+
+- `ivred.exe`, the app;
+- `pdfium.dll`, the PDF engine (PDFium). ivred loads it only from its own
+  folder and only if its SHA-256 matches the build it was tested with;
+- `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt` and `licenses\`: ivred's licence
+  and those of everything it contains.
+
+**Check the zip before extracting it.** Each release has a `.sha256` file
+next to the zip. In PowerShell, in the folder where you saved both:
+
+```powershell
+$zip = ".\ivred-vX.Y.Z-windows-x64.zip"
+(Get-FileHash $zip -Algorithm SHA256).Hash -eq (Get-Content "$zip.sha256").Split(" ")[0]
+```
+
+This prints `True` when the zip is intact. To compare by eye instead, run
+`certutil -hashfile <file> SHA256` in a Command Prompt and check it against
+the hash in the `.sha256` file. If they differ, delete the zip.
 
 **SmartScreen warning.** The exe is not code-signed (signing certificates
 cost money and this is a free project), so the first time you run it Windows
 may show *"Windows protected your PC"*. Click **More info → Run anyway**,
-but only after checking the SHA-256 checksum, so you know it is exactly the
-file built by this repository's release workflow.
-
-Each release has a `.sha256` file next to the exe. In PowerShell, in the
-folder where you saved both:
-
-```powershell
-$exe = ".\ivred-vX.Y.Z-windows-x64.exe"
-(Get-FileHash $exe -Algorithm SHA256).Hash -eq (Get-Content "$exe.sha256").Split(" ")[0]
-```
-
-This prints `True` when the file is intact. To compare by eye instead, run
-`certutil -hashfile <file> SHA256` in a Command Prompt and check it against
-the hash in the `.sha256` file. If they differ, delete the file.
+but only after checking the zip's checksum, so you know it is exactly what
+this repository's release workflow built.
 
 ## Details
 
 <details>
-<summary><b>What it detects</b> (12 categories)</summary>
+<summary><b>What it detects</b> (13 categories)</summary>
 
 <br>
 
@@ -331,11 +349,18 @@ others; treat these numbers as a regression baseline, not a guarantee.
   real flags on blurred images (see *How well it works*).
 - **Blurred, downscaled and very small text is weak.** See the recall numbers
   above.
-- **Unlabelled passwords and keys in scans are not found.** A random
-  password with no `password:`-style label next to it is not flagged, and in
-  images a random-looking token is flagged only after a key, secret, token or
+- **Unlabelled passwords are not found, and unlabelled keys in scans
+  aren't either.** A password with no `password:`-style label next to it
+  (`usa Kp9!xL2v@Q7 da domani`) is not flagged: 10–16 characters are too
+  short to tell from ordinary words and codes. In images and scanned pages
+  a random-looking token is flagged only after a key, secret, token or
   password label (OCR misreads look random too). Add your own passwords to
   [My info](#my-info) if they might appear.
+- **The phone rule misfires on receipts.** On receipt photos (the public
+  SROIE set) it ticks some numbers that aren't phones: barcodes, dates and
+  item-code or price lines. Every other copy of such a value is then ticked
+  too, as *copy of …*. Untick the item and its copies are unticked with it.
+  A fix is planned for v2.2.
 - **Scanned pages in PDFs rely on OCR and are much weaker than text.** On the
   synthetic PDF set, values in a PDF's text layer and form fields are found
   100% of the time. Values inside images are not:
@@ -351,11 +376,12 @@ others; treat these numbers as a regression baseline, not a guarantee.
   the shrunk-screenshot case from 55.7% to 62.9%). Reading each image at its
   own, higher resolution was tried and dropped: at most +1 point, up to 3×
   slower. Better scan OCR is planned for v2.2. **Check scanned pages by eye.**
-- **Exported PDFs are page images.** To be sure nothing redacted survives,
-  ivred saves each page as a picture in a new file (see
-  [docs/pdf-export.md](docs/pdf-export.md)): text can no longer be selected,
-  searched or read aloud, links and form fields stop working, and the file is
-  usually **larger** for text documents. Measured on the synthetic PDFs
+- **Exported PDFs are page images; keeping the text is not available.**
+  To be sure nothing redacted survives, ivred saves each page as a picture
+  in a new file (see [docs/pdf-export.md](docs/pdf-export.md)): text can no
+  longer be selected, searched or read aloud, links, bookmarks and form
+  fields stop working, and the file is usually **larger** for text
+  documents. Measured on the synthetic PDFs
   (Settings → PDF export; the default keeps whichever of JPEG and lossless
   is smaller for each page):
 
@@ -364,6 +390,13 @@ others; treat these numbers as a regression baseline, not a guarantee.
   | 150 dpi | 91 KB/page (6×) | 228 KB/page (0.4×) |
   | 200 dpi (default) | 131 KB/page (9×) | 381 KB/page (0.6×) |
   | 300 dpi | 210 KB/page (14×) | 748 KB/page (1.2×) |
+
+  An export that keeps the rest of the text was tried for v2 and not
+  shipped: it removed every value, but text on pages rotated 180° could no
+  longer be copied in order, and after a few boxes the position of the next
+  text still gave away the hidden width (details in
+  [docs/pdf-export.md](docs/pdf-export.md#keep-text-spike-m8-no-go-for-v2)).
+  It is planned for a later version.
 
 - **A box's width reveals the length of what it hides.** With the font and
   size known from the rest of the page, a box's width narrows down what was
@@ -383,8 +416,7 @@ others; treat these numbers as a regression baseline, not a guarantee.
   Without an OCR language installed, images and PDF pages can't be checked;
   the confirmation then says "not OCR-checked".
 - **Names, postal addresses and dates of birth** are only detected when
-  they are in your My info; high-entropy strings without a known prefix
-  aren't detected yet.
+  they are in your My info.
 - **My info is protected from other people, not from malware.** The file is
   encrypted with Windows DPAPI for your Windows user: another user of the
   PC, or someone with only a copy of the file (a backup, a stolen disk
@@ -455,9 +487,16 @@ Checks run in CI on every push:
 ```
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
+python tools/gen_notices.py --check
 cargo test
 cargo deny check
 ```
+
+`tools/gen_notices.py` rewrites `THIRD_PARTY_NOTICES.txt` from the crates
+Cargo compiles into the exe; run it after changing dependencies. To build
+the release zip locally, run `tools/package_release.ps1 -Tag vX.Y.Z` after
+`cargo build --locked --release`; pushing a `vX.Y.Z` tag builds and
+publishes it with `docs/release-notes/vX.Y.Z.md` as the release notes.
 
 </details>
 
@@ -527,9 +566,15 @@ with capture protection off. Release builds do not contain this check.
 
 - [x] **v1:** images and text files, 12 detectors, OCR with unread-area
   warnings, burned-in export, capture and clipboard protection
-- [ ] **v2:** PDF and DOCX support; a "My info" list (your own name,
-  address, numbers) that is always redacted; re-scan of the exported file
-  before saving
+- [x] **v2.0:** PDFs (text, form fields, scanned pages; exported as page
+  images); a "My info" list (your own name, address, numbers) that is
+  always redacted; every output re-read before it is saved; random-looking
+  strings; every copy of a ticked value; settings saved
+- [ ] **v2.1:** user interface improvements
+- [ ] **v2.2:** detection: the phone rule on receipts, better OCR of scans
+  and small or blurred text
+- [ ] **Later:** PDF export that keeps the text selectable (needs its own
+  PDF content editor; see [docs/pdf-export.md](docs/pdf-export.md)); DOCX
 - [ ] **v3:** snip-and-redact hotkey; watched folder with automatic
   redaction (originals kept in an encrypted holding folder for 7 days);
   command-line mode
