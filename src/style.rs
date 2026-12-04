@@ -56,6 +56,15 @@ impl Look {
         look
     }
 
+    /// A fixed appearance (screenshot harness).
+    #[cfg(feature = "harness")]
+    pub fn force(&mut self, ctx: &egui::Context, appearance: Appearance) {
+        self.forced = true;
+        self.appearance = appearance;
+        self.palette = palette_for(&appearance);
+        self.apply(ctx);
+    }
+
     /// Call once per frame: follows changes to the Windows settings and
     /// tracks whether focus is being moved with the keyboard.
     pub fn update(&mut self, ctx: &egui::Context) {

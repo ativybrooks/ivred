@@ -5,6 +5,8 @@ mod app;
 #[cfg(feature = "harness")]
 mod demo;
 mod paint;
+#[cfg(feature = "harness")]
+mod shots;
 mod style;
 
 use eframe::egui;
@@ -42,6 +44,8 @@ fn main() -> eframe::Result {
     // Scripted README demo: `ivred --demo <image> <frames_dir>` (harness only).
     #[cfg(feature = "harness")]
     let demo = demo::Demo::from_args();
+    #[cfg(feature = "harness")]
+    let shots = shots::Shots::from_args();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ivred")
@@ -63,6 +67,11 @@ fn main() -> eframe::Result {
             ivred::platform::set_window_icon(window);
             let look = style::Look::new(&cc.egui_ctx);
             let mut app = app::IvredApp::new(window, look);
+            #[cfg(feature = "harness")]
+            if let Some(shots) = shots {
+                app.use_shots(&cc.egui_ctx, shots);
+                return Ok(Box::new(app));
+            }
             #[cfg(feature = "harness")]
             if let Some(demo) = demo {
                 app.demo = Some(demo);

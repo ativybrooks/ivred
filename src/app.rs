@@ -157,6 +157,9 @@ pub struct IvredApp {
     /// Scripted README demo (harness builds only).
     #[cfg(feature = "harness")]
     pub demo: Option<crate::demo::Demo>,
+    /// Screenshots of every screen (harness builds only).
+    #[cfg(feature = "harness")]
+    shots: Option<crate::shots::Shots>,
 }
 
 impl IvredApp {
@@ -214,6 +217,41 @@ impl IvredApp {
             drag_from: None,
             #[cfg(feature = "harness")]
             demo: None,
+            #[cfg(feature = "harness")]
+            shots: None,
+        }
+    }
+
+    /// Screenshot mode: a fixed theme, fake My info, default settings and no
+    /// store folder, so nothing of the user's is read, shown or saved.
+    #[cfg(feature = "harness")]
+    pub fn use_shots(&mut self, ctx: &egui::Context, shots: crate::shots::Shots) {
+        self.look.force(ctx, shots.appearance());
+        self.store_dir = None;
+        self.my_info = crate::shots::fake_my_info();
+        self.my_info_error = None;
+        self.error = None;
+        let settings = store::Settings::default();
+        self.padding = settings.padding;
+        self.hide_length = settings.hide_length;
+        self.pdf_export = settings.pdf;
+        self.registry = Registry::with_my_info(&self.my_info);
+        self.enabled = self.registry.rules().iter().map(|r| (r.id(), true)).collect();
+        self.saved_settings = settings;
+        self.shots = Some(shots);
+    }
+
+    #[cfg(feature = "harness")]
+    fn shots_before(&mut self, ctx: &egui::Context) {
+        use crate::shots::Setup;
+        let Some(setup) = self.shots.as_mut().and_then(|s| s.before_frame(ctx)) else { return };
+        self.show_settings = false;
+        self.my_info_draft = None;
+        match setup {
+            Setup::Close => self.close_doc(),
+            Setup::Open(path) => self.open_path(ctx, &path),
+            Setup::MyInfo => self.toggle_my_info(),
+            Setup::Settings => self.show_settings = true,
         }
     }
 
@@ -1812,6 +1850,8 @@ impl eframe::App for IvredApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.look.update(&ctx);
+        #[cfg(feature = "harness")]
+        self.shots_before(&ctx);
         self.poll_ocr();
         self.poll_pages();
         self.poll_export();
@@ -1843,6 +1883,11 @@ impl eframe::App for IvredApp {
             let ocr_done =
                 self.doc.as_ref().is_some_and(|d| (d.image().is_some() || d.pdf().is_some()) && !d.analysing());
             demo.after_frame(&ctx, ocr_done);
+        }
+        #[cfg(feature = "harness")]
+        if let Some(shots) = &mut self.shots {
+            let busy = self.doc.as_ref().is_some_and(Document::analysing) || self.export_job.is_some();
+            shots.after_frame(&ctx, busy);
         }
     }
 
