@@ -171,8 +171,8 @@ pub fn icon_button(ui: &mut Ui, glyph: char, name: &str) -> Response {
 }
 
 /// A button in a dialog footer: at least the standard dialog button width.
-pub fn dialog_button(ui: &mut Ui, label: &str, kind: Kind) -> Response {
-    make_button(ui, None, Some(label), label, kind, size::DIALOG_BUTTON_WIDTH)
+pub fn dialog_button(ui: &mut Ui, glyph: Option<char>, label: &str, kind: Kind) -> Response {
+    make_button(ui, glyph, Some(label), label, kind, size::DIALOG_BUTTON_WIDTH)
 }
 
 fn make_button(ui: &mut Ui, glyph: Option<char>, label: Option<&str>, name: &str, kind: Kind, width: f32) -> Response {

@@ -1,17 +1,17 @@
 //! The egui application: toolbar, preview and Detected panel.
 
-use crate::paint::{self, BoxState};
+use crate::paint;
 use crate::style::{self, Look};
 use crate::widgets::{self, Kind};
 use eframe::egui::{
-    self, Align, Color32, CursorIcon, FontId, Key, Layout, Modifiers, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
-    StrokeKind, TextFormat, TextureHandle, TextureOptions, Vec2,
+    self, Align, Color32, CursorIcon, FontId, Key, Layout, Margin, Modifiers, Pos2, Rect, RichText, ScrollArea, Sense,
+    Stroke, StrokeKind, TextFormat, TextureHandle, TextureOptions, Vec2,
     containers::scroll_area::{DragScroll, ScrollSource},
     text::LayoutJob,
 };
 use ivred::analyse::{self, PageResult};
 use ivred::detect::{Confidence, Registry};
-use ivred::document::{Document, Item, OcrState, PageState, UNREAD_RULE, burned_box};
+use ivred::document::{Document, Item, MarkState, OcrState, PageState, UNREAD_RULE, burned_box};
 use ivred::export::{self, Format};
 use ivred::flatten;
 use ivred::metadata;
@@ -23,7 +23,7 @@ use ivred::raster::{self, PixelRect, Rgba};
 use ivred::redact::BLOCK;
 use ivred::store;
 use ivred::text_io::{self, FileKind};
-use ivred::tokens::{icon, radius, size, space};
+use ivred::tokens::{Mode, Palette, icon, radius, size, space};
 use ivred::verify;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -96,8 +96,8 @@ pub struct IvredApp {
     hwnd: WindowId,
     /// Fonts, colours and sizes, following the Windows theme.
     pub look: Look,
-    /// Export/Copy waiting for the user's answer about unread areas.
-    confirm_unread: Option<Output>,
+    /// Export/Copy waiting for the confirm step (marks still need a look).
+    confirm_output: Option<Output>,
     registry: Registry,
     /// Rule on/off switches.
     enabled: HashMap<&'static str, bool>,
@@ -183,7 +183,7 @@ impl IvredApp {
         Self {
             hwnd,
             look,
-            confirm_unread: None,
+            confirm_output: None,
             registry,
             enabled,
             store_dir,
@@ -247,9 +247,11 @@ impl IvredApp {
         let Some(setup) = self.shots.as_mut().and_then(|s| s.before_frame(ctx)) else { return };
         self.show_settings = false;
         self.my_info_draft = None;
+        self.confirm_output = None;
         match setup {
             Setup::Close => self.close_doc(),
             Setup::Open(path) => self.open_path(ctx, &path),
+            Setup::Confirm => self.confirm_output = Some(Output::Export),
             Setup::MyInfo => self.toggle_my_info(),
             Setup::Settings => self.show_settings = true,
         }
@@ -469,23 +471,21 @@ impl IvredApp {
 
     /// Reminder appended to confirmations when unread areas were left visible.
     fn unread_note(doc: &Document) -> String {
-        let n = doc.items.iter().filter(|i| i.m.rule_id == UNREAD_RULE && !i.checked).count();
-        if n == 0 { String::new() } else { format!(" ({n} unread area(s) left visible)") }
+        match doc.counts().unread {
+            0 => String::new(),
+            n => format!(" ({} left visible)", count(n, "unread area", "unread areas")),
+        }
     }
 
-    fn unchecked_unread(&self) -> usize {
-        self.doc.as_ref().map_or(0, |d| d.items.iter().filter(|i| i.m.rule_id == UNREAD_RULE && !i.checked).count())
-    }
-
-    /// Export or Copy, asking first when unread areas would stay visible.
+    /// Export or Copy, through the confirm step when marks still need a look.
     fn request(&mut self, ctx: &egui::Context, what: Output) {
         let ready = if what == Output::Copy { self.copy_ready() } else { self.output_ready() };
         if ready.is_err() {
             return;
         }
         self.readable_marks.clear();
-        if self.unchecked_unread() > 0 {
-            self.confirm_unread = Some(what);
+        if self.doc.as_ref().is_some_and(|d| d.counts().needing_a_look() > 0) {
+            self.confirm_output = Some(what);
             return;
         }
         self.run(ctx, what);
@@ -498,40 +498,118 @@ impl IvredApp {
         }
     }
 
-    fn unread_dialog(&mut self, ctx: &egui::Context) {
-        let Some(what) = self.confirm_unread else { return };
-        let n = self.unchecked_unread();
+    /// The Export (or Copy) confirm step, when marks still need a look:
+    /// lists the "to check" and "not read" marks, each with Show, and the
+    /// marks left unticked.
+    fn confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(what) = self.confirm_output else { return };
+        let Some(doc) = &self.doc else {
+            self.confirm_output = None;
+            return;
+        };
+        let p = self.look.palette;
+        let counts = doc.counts();
+        let look = doc.needing_a_look();
+        let text_doc = doc.text().is_some();
+        let pdf = doc.pdf().is_some();
         let verb = if what == Output::Export { "Export" } else { "Copy" };
-        let mut answer = None;
-        let modal = egui::Modal::new(egui::Id::unique("confirm_unread")).show(ctx, |ui| {
-            ui.set_max_width(size::DIALOG_WIDTH);
-            ui.heading("Unread text");
-            ui.label(format!(
-                "{n} area(s) couldn't be read and will stay visible. They look like text that OCR could not \
-                 recognise, so they may contain sensitive data."
-            ));
-            ui.add_space(space::S);
-            ui.horizontal(|ui| {
-                if ui.button("Redact them").clicked() {
-                    answer = Some(true);
+        let title = format!("{} a look", count(look.len(), "mark still needs", "marks still need"));
+        let (mut go, mut review) = (false, false);
+        let mut jump: Option<(usize, Option<PixelRect>)> = None;
+        let rule_label = |id: &str| self.registry.rules().iter().find(|r| r.id() == id).map_or("", |r| r.label());
+        let id = egui::Id::unique("ivred-confirm-output");
+        let ((), escape) = widgets::dialog(ctx, id, &title, size::DIALOG_WIDTH, |d| {
+            d.body(|ui| {
+                ui.add(
+                    egui::Label::new(format!(
+                        "{verb} will black out the {} in a copy. Before you {}, check these:",
+                        count(counts.redacted, "ticked mark", "ticked marks"),
+                        verb.to_lowercase()
+                    ))
+                    .wrap(),
+                );
+                ui.add_space(space::S);
+                for &i in &look {
+                    let item = &doc.items[i];
+                    let state = Document::mark_state(item);
+                    let page = if pdf { format!(", page {}", item.page + 1) } else { String::new() };
+                    let (head, rest) = match state {
+                        MarkState::Unread => {
+                            let size = item.boxes.first().map(|b| format!(", {:.0} × {:.0} px", b.w, b.h));
+                            ("Not read:", format!("area{page}{}", size.unwrap_or_default()))
+                        }
+                        _ => ("To check:", format!("{} {}{page}", rule_label(item.m.rule_id), item.m.masked)),
+                    };
+                    let row = egui::Frame::new()
+                        .fill(p.caution_bg)
+                        .stroke(if p.mode == Mode::HighContrast { Stroke::new(1.0, p.caution) } else { Stroke::NONE })
+                        .corner_radius(radius::CONTROL)
+                        .inner_margin(Margin::symmetric(space::M as i8, space::XS as i8));
+                    row.show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            glyph(ui, icon::WARNING, p.caution);
+                            swatch(ui, state, &p, text_doc, size::SWATCH_SMALL);
+                            let mut job = LayoutJob::default();
+                            let strong = style::font(ui, style::BODY_STRONG);
+                            let body = egui::TextStyle::Body.resolve(ui.style());
+                            job.append(head, 0.0, TextFormat::simple(strong, p.text));
+                            job.append(&format!(" {rest}"), 0.0, TextFormat::simple(body, p.text));
+                            ui.add(egui::Label::new(job).wrap());
+                            if !text_doc {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if widgets::button(ui, None, "Show", Kind::Standard).clicked() {
+                                        jump = Some((item.page, item.boxes.first().copied()));
+                                    }
+                                });
+                            }
+                        });
+                    });
+                    ui.add_space(space::XS);
                 }
-                if ui.button(format!("{verb} anyway")).clicked() {
-                    answer = Some(false);
-                }
-                if ui.button("Cancel").clicked() {
-                    self.confirm_unread = None;
+                if counts.visible > 0 {
+                    let names: Vec<String> = doc
+                        .items
+                        .iter()
+                        .filter(|i| Document::mark_state(i) == MarkState::Visible)
+                        .take(3)
+                        .map(|i| format!("{} {}", rule_label(i.m.rule_id), i.m.masked))
+                        .collect();
+                    let more = if counts.visible > names.len() { ", …" } else { "" };
+                    ui.add_space(space::XS);
+                    ui.horizontal(|ui| {
+                        swatch(ui, MarkState::Visible, &p, text_doc, size::SWATCH_SMALL);
+                        let verb = if counts.visible == 1 { "is" } else { "are" };
+                        ui.add(
+                            egui::Label::new(format!(
+                                "{} {verb} unticked and will stay readable: {}{more}",
+                                count(counts.visible, "mark", "marks"),
+                                names.join(", ")
+                            ))
+                            .wrap(),
+                        );
+                    });
                 }
             });
+            d.footer(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    review = widgets::dialog_button(ui, None, "Review first", Kind::Standard).clicked();
+                    let icon = if what == Output::Export { icon::EXPORT } else { icon::COPY };
+                    go = widgets::dialog_button(ui, Some(icon), verb, Kind::Accent).clicked();
+                });
+            });
         });
-        if modal.should_close() {
-            self.confirm_unread = None;
-        }
-        if let Some(redact) = answer {
-            self.confirm_unread = None;
-            if redact && let Some(doc) = &mut self.doc {
-                doc.items.iter_mut().filter(|i| i.m.rule_id == UNREAD_RULE).for_each(|i| i.checked = true);
-            }
+        if go {
+            self.confirm_output = None;
             self.run(ctx, what);
+        } else if review || escape || jump.is_some() {
+            self.confirm_output = None;
+        }
+        if let Some((page, target)) = jump {
+            if self.doc.as_ref().is_some_and(|d| d.current_page() != page) {
+                self.show_page(ctx, page);
+            }
+            self.scroll_to = target;
         }
     }
 
@@ -682,7 +760,7 @@ impl IvredApp {
             (Output::Export, Some(path)) => {
                 let pages = self.doc.as_ref().and_then(Document::pdf).map(|b| b.pages.len());
                 let size = match pages {
-                    Some(n) => format!(" ({n} pages, {:.1} MB)", bytes.len() as f64 / 1_048_576.0),
+                    Some(n) => format!(" ({}, {:.1} MB)", count(n, "page", "pages"), bytes.len() as f64 / 1_048_576.0),
                     None => String::new(),
                 };
                 self.save(&path, &bytes, &format!("{size}{unchecked}"));
@@ -751,7 +829,7 @@ impl IvredApp {
             });
             d.footer(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    close = widgets::dialog_button(ui, "Close", Kind::Standard).clicked();
+                    close = widgets::dialog_button(ui, None, "Close", Kind::Standard).clicked();
                 });
             });
         });
@@ -861,57 +939,119 @@ impl IvredApp {
         }
     }
 
+    /// The command bar: file commands and zoom on the left, My info and
+    /// Settings on the right. Export lives in the band below.
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let p = self.look.palette;
         ui.horizontal(|ui| {
-            if ui.button("Open").on_hover_text("Open a file (Ctrl+O)").clicked() {
+            ui.set_min_height(size::CONTROL_HEIGHT);
+            if widgets::button(ui, Some(icon::OPEN), "Open", Kind::Standard)
+                .on_hover_text("Open a file (Ctrl+O)")
+                .clicked()
+            {
                 self.open_dialog(&ctx);
             }
-            if ui.button("Paste").on_hover_text("Paste text or an image from the clipboard (Ctrl+V)").clicked() {
+            let paste = widgets::button(ui, Some(icon::PASTE), "Paste", Kind::Standard)
+                .on_hover_text("Paste text or an image from the clipboard (Ctrl+V)");
+            if paste.clicked() {
                 self.paste(&ctx);
             }
-            let ready = self.output_ready();
-            let why = ready.err().unwrap_or_default();
-            let export = ui
-                .add_enabled(ready.is_ok(), egui::Button::new("Export"))
-                .on_hover_text("Save a redacted copy (Ctrl+S). The original is never changed.")
-                .on_disabled_hover_text(why);
-            #[cfg(feature = "harness")]
-            crate::demo::mark(ui.ctx(), crate::demo::EXPORT, export.rect);
-            if export.clicked() {
-                self.request(&ctx, Output::Export);
-            }
-            let copy_ready = self.copy_ready();
-            let copy = ui
-                .add_enabled(copy_ready.is_ok(), egui::Button::new("Copy"))
-                .on_hover_text("Copy the redacted result (Ctrl+C), kept out of clipboard history")
-                .on_disabled_hover_text(copy_ready.err().unwrap_or_default());
-            if copy.clicked() {
-                self.request(&ctx, Output::Copy);
-            }
-            if ui.button("Settings").clicked() {
-                self.show_settings = !self.show_settings;
-            }
-            let my_info = ui.button("My info").on_hover_text("Your own details, always found and redacted");
-            if my_info.clicked() {
-                self.toggle_my_info();
-            }
             ui.separator();
-            if ui.button("−").on_hover_text("Zoom out (Ctrl+scroll)").clicked() {
-                self.set_zoom(self.zoom / 1.25);
-            }
-            ui.label(format!("{:.0}%", self.zoom * 100.0));
-            if ui.button("+").on_hover_text("Zoom in (Ctrl+scroll)").clicked() {
-                self.set_zoom(self.zoom * 1.25);
-            }
-            if self.texture.is_some() && ui.button("Fit").clicked() {
-                self.fit_pending = true;
-            }
-            if self.texture.is_some() {
-                ui.separator();
-                ui.weak("Drag on the image to add a box · click a box to remove it");
-            }
+            ui.add_enabled_ui(self.texture.is_some() || self.doc.as_ref().is_some_and(|d| d.text().is_some()), |ui| {
+                if widgets::icon_button(ui, icon::ZOOM_OUT, "Zoom out (Ctrl+scroll)").clicked() {
+                    self.set_zoom(self.zoom / 1.25);
+                }
+                ui.label(RichText::new(format!("{:.0}%", self.zoom * 100.0)).color(p.text_secondary));
+                if widgets::icon_button(ui, icon::ZOOM_IN, "Zoom in (Ctrl+scroll)").clicked() {
+                    self.set_zoom(self.zoom * 1.25);
+                }
+            });
+            ui.add_enabled_ui(self.texture.is_some(), |ui| {
+                let fit = widgets::button(ui, Some(icon::FIT), "Fit", Kind::Standard)
+                    .on_hover_text("Fit the page in the window");
+                if fit.clicked() {
+                    self.fit_pending = true;
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::button(ui, Some(icon::SETTINGS), "Settings", Kind::Standard).clicked() {
+                    self.show_settings = !self.show_settings;
+                }
+                let my_info = widgets::button(ui, Some(icon::MY_INFO), "My info", Kind::Standard)
+                    .on_hover_text("Your own details, always found and redacted");
+                if my_info.clicked() {
+                    self.toggle_my_info();
+                }
+            });
         });
+    }
+
+    /// The band under the toolbar: how many marks are in each state, with
+    /// the swatch and line style each has on the document (so the counts are
+    /// the legend), then Copy and Export. "To check" and "not read" turn
+    /// into warnings while above zero.
+    fn band(&mut self, ui: &mut egui::Ui) {
+        let p = self.look.palette;
+        let ctx = ui.ctx().clone();
+        let Some(doc) = &self.doc else { return };
+        let counts = doc.counts();
+        let text_doc = doc.text().is_some();
+        egui::Frame::new()
+            .fill(p.surface)
+            .stroke(Stroke::new(1.0, p.stroke))
+            .corner_radius(radius::OVERLAY)
+            .inner_margin(Margin::symmetric(space::L as i8, space::M as i8))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.set_min_height(size::BAND_HEIGHT - 2.0 * space::M);
+                    ui.spacing_mut().item_spacing.x = space::S;
+                    let chips = [
+                        (MarkState::Redacted, counts.redacted, "blacked out", "Ticked marks and boxes you drew: blacked out when you export."),
+                        (MarkState::Visible, counts.visible, "left visible", "Unticked marks: they stay readable in the export."),
+                        (MarkState::Check, counts.check, "to check", "Unsure matches (a checksum failed or there is no context). Check each one, then tick it to black it out."),
+                        (MarkState::Unread, counts.unread, "not read", "Areas that look like text but no OCR pass could read. They may hold sensitive data."),
+                    ];
+                    for (state, n, label, tip) in chips {
+                        if state == MarkState::Unread && text_doc {
+                            continue; // text has no OCR
+                        }
+                        let warn = n > 0 && matches!(state, MarkState::Check | MarkState::Unread);
+                        band_chip(ui, &p, state, n, label, warn, text_doc).on_hover_text(tip);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let ready = self.output_ready();
+                        let export = ui
+                            .add_enabled_ui(ready.is_ok(), |ui| widgets::button(ui, Some(icon::EXPORT), "Export", Kind::Accent))
+                            .inner
+                            .on_hover_text("Save a blacked-out copy (Ctrl+S). The original is never changed.")
+                            .on_disabled_hover_text(ready.err().unwrap_or_default());
+                        #[cfg(feature = "harness")]
+                        crate::demo::mark(ui.ctx(), crate::demo::EXPORT, export.rect);
+                        if export.clicked() {
+                            self.request(&ctx, Output::Export);
+                        }
+                        let copy_ready = self.copy_ready();
+                        let copy = ui
+                            .add_enabled_ui(copy_ready.is_ok(), |ui| widgets::button(ui, Some(icon::COPY), "Copy", Kind::Standard))
+                            .inner
+                            .on_hover_text("Copy the blacked-out result (Ctrl+C), kept out of clipboard history")
+                            .on_disabled_hover_text(copy_ready.err().unwrap_or_default());
+                        if copy.clicked() {
+                            self.request(&ctx, Output::Copy);
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("Export applies the ticked marks to a copy.\nThe original file is not changed.")
+                                    .text_style(egui::TextStyle::Name(style::CAPTION.into()))
+                                    .color(p.text_secondary),
+                            )
+                            .halign(Align::Max),
+                        );
+                    });
+                });
+            });
     }
 
     fn detected_panel(&mut self, ui: &mut egui::Ui) {
@@ -1284,20 +1424,11 @@ impl IvredApp {
             for item in doc.items.iter().filter(|i| i.page == page) {
                 for b in item.boxes.iter().map(|b| shown(item, b)) {
                     let b = &b;
-                    let state = if item.checked {
-                        BoxState::Redact
-                    } else if item.m.rule_id == UNREAD_RULE {
-                        BoxState::Unread
-                    } else if item.m.confidence == Confidence::Low {
-                        BoxState::Check
-                    } else {
-                        BoxState::Visible
-                    };
-                    paint::state_box(&painter, burn_rect(b), state, &p);
+                    paint::state_box(&painter, burn_rect(b), Document::mark_state(item), &p);
                 }
             }
             for b in doc.manual() {
-                paint::state_box(&painter, burn_rect(b), BoxState::Redact, &p);
+                paint::state_box(&painter, burn_rect(b), MarkState::Redacted, &p);
             }
             // Where a blocked export could still read a ticked value.
             for (_, b) in readable_marks.iter().filter(|(p, _)| *p == page) {
@@ -1391,6 +1522,7 @@ impl IvredApp {
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         let p = self.look.palette;
         ui.horizontal(|ui| {
+            ui.set_min_height(size::STATUS_HEIGHT);
             if let Some(job) = &self.export_job {
                 ui.spinner();
                 let n = (job.done + 1).min(job.total);
@@ -1401,46 +1533,40 @@ impl IvredApp {
                     (Stage::Writing, false) => "Preparing…".to_string(),
                     (Stage::Checking, false) => "Checking that nothing ticked is still readable…".to_string(),
                 });
-            } else if let Some(err) = &self.error {
+                return;
+            }
+            if let Some(err) = &self.error {
+                glyph(ui, icon::ERROR, p.critical);
                 ui.colored_label(p.critical, err);
-                if ui.small_button("Dismiss").clicked() {
+                if widgets::button(ui, None, "Dismiss", Kind::Standard).clicked() {
                     self.error = None;
                 }
-            } else if let Some(info) = &self.info {
+                return;
+            }
+            if let Some(info) = &self.info {
                 ui.colored_label(p.success, info);
-                if ui.small_button("OK").clicked() {
+                if widgets::button(ui, None, "OK", Kind::Standard).clicked() {
                     self.info = None;
                 }
-            } else if let Some(doc) = &self.doc {
-                let sel = doc.items.iter().filter(|i| i.checked).count();
-                if let Some(b) = doc.pdf() {
-                    let manual: usize = b.pages.iter().map(|p| p.manual.len()).sum();
-                    ui.label(format!(
-                        "{}  ·  {} pages  ·  {} of {} detections + {} manual boxes selected",
-                        doc.name,
-                        b.pages.len(),
-                        sel,
-                        doc.items.len(),
-                        manual
-                    ));
-                    return;
-                }
-                match doc.image() {
-                    Some(b) => ui.label(format!(
-                        "{}  ·  {}×{} px  ·  {} of {} detections + {} manual boxes will be burned in",
-                        doc.name,
-                        b.image.width,
-                        b.image.height,
-                        sel,
-                        doc.items.len(),
-                        b.manual.len()
-                    )),
-                    None => {
-                        ui.label(format!("{}  ·  {} of {} matches will be redacted", doc.name, sel, doc.items.len()))
-                    }
-                };
-            } else {
-                ui.weak("Fully offline. Only your settings and My info are saved, nothing else.");
+                return;
+            }
+            let caption = |text: String| {
+                RichText::new(text).text_style(egui::TextStyle::Name(style::CAPTION.into())).color(p.text_secondary)
+            };
+            ui.spacing_mut().item_spacing.x = space::XL;
+            let Some(doc) = &self.doc else {
+                ui.label(caption(format!("My info: {}", count(self.my_info.len(), "entry", "entries"))));
+                ui.label(caption("Fully offline. Only your settings and My info are saved.".into()));
+                return;
+            };
+            ui.label(caption(doc.name.clone()));
+            for part in status_parts(doc) {
+                ui.label(caption(part));
+            }
+            if self.texture.is_some() {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(caption("Drag on the page to add a box. Click a box to remove it.".into()));
+                });
             }
         });
     }
@@ -1664,10 +1790,10 @@ impl IvredApp {
                 if self.confirm_delete_my_info {
                     ui.colored_label(p.critical, "Delete every entry and the saved file?");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::dialog_button(ui, "Keep", Kind::Standard).clicked() {
+                        if widgets::dialog_button(ui, None, "Keep", Kind::Standard).clicked() {
                             self.confirm_delete_my_info = false;
                         }
-                        delete_all = widgets::dialog_button(ui, "Delete everything", Kind::Danger).clicked();
+                        delete_all = widgets::dialog_button(ui, None, "Delete everything", Kind::Danger).clicked();
                     });
                     return;
                 }
@@ -1675,10 +1801,10 @@ impl IvredApp {
                     self.confirm_delete_my_info = true;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    cancel = widgets::dialog_button(ui, "Cancel", Kind::Standard).clicked();
+                    cancel = widgets::dialog_button(ui, None, "Cancel", Kind::Standard).clicked();
                     let editable = self.my_info_error.is_none();
                     save = ui
-                        .add_enabled_ui(editable, |ui| widgets::dialog_button(ui, "Save", Kind::Accent))
+                        .add_enabled_ui(editable, |ui| widgets::dialog_button(ui, None, "Save", Kind::Accent))
                         .inner
                         .clicked();
                 });
@@ -1723,7 +1849,7 @@ impl IvredApp {
             d.body(|ui| self.settings_body(ui, &mut rescan, &p));
             d.footer(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    close = widgets::dialog_button(ui, "Close", Kind::Standard).clicked();
+                    close = widgets::dialog_button(ui, None, "Close", Kind::Standard).clicked();
                 });
             });
         });
@@ -1893,11 +2019,23 @@ impl eframe::App for IvredApp {
         self.poll_export();
         self.handle_input(&ctx);
 
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.add_space(space::S);
-            self.toolbar(ui);
-            ui.add_space(space::S);
-        });
+        let bg = self.look.palette.bg;
+        let margin = |top: f32, bottom: f32| Margin {
+            left: space::M as i8,
+            right: space::M as i8,
+            top: top as i8,
+            bottom: bottom as i8,
+        };
+        egui::Panel::top("toolbar")
+            .frame(egui::Frame::new().fill(bg).inner_margin(margin(space::S, space::S)))
+            .show_separator_line(false)
+            .show(ui, |ui| self.toolbar(ui));
+        if self.doc.is_some() {
+            egui::Panel::top("band")
+                .frame(egui::Frame::new().fill(bg).inner_margin(margin(0.0, space::S)))
+                .show_separator_line(false)
+                .show(ui, |ui| self.band(ui));
+        }
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::Panel::right("detected")
             .default_size(size::MARKS_PANEL_WIDTH)
@@ -1909,7 +2047,7 @@ impl eframe::App for IvredApp {
 
         self.settings_window(&ctx);
         self.my_info_window(&ctx);
-        self.unread_dialog(&ctx);
+        self.confirm_dialog(&ctx);
         self.blocked_dialog(&ctx);
         self.drop_overlay(&ctx);
         self.look.focus_ring(&ctx);
@@ -1957,6 +2095,76 @@ fn saved_in(dir: Option<&Path>, what: &str, how: &str) -> String {
     }
 }
 
+/// A Segoe Fluent Icons glyph at icon size, as a non-interactive element.
+fn glyph(ui: &mut egui::Ui, glyph: char, color: Color32) {
+    let font = style::icon_font(ui.ctx(), ivred::tokens::text::ICON);
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(font.size), Sense::hover());
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, font, color);
+}
+
+/// A mark state's legend swatch of `size` (width, height).
+fn swatch(ui: &mut egui::Ui, state: MarkState, p: &Palette, text_doc: bool, size: (f32, f32)) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(size.0, size.1), Sense::hover());
+    paint::swatch(ui.painter(), rect, state, p, text_doc);
+}
+
+/// One count in the band: swatch, number and label, as a warning (caution
+/// colours and icon) when `warn`.
+fn band_chip(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    state: MarkState,
+    n: usize,
+    label: &str,
+    warn: bool,
+    text_doc: bool,
+) -> egui::Response {
+    let mut frame = egui::Frame::new()
+        .corner_radius(radius::CONTROL)
+        .inner_margin(Margin::symmetric(space::M as i8, space::S as i8));
+    if warn {
+        frame = frame.fill(p.caution_bg);
+        if p.mode == Mode::HighContrast {
+            frame = frame.stroke(Stroke::new(1.0, p.caution));
+        }
+    }
+    frame
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::S;
+                swatch(ui, state, p, text_doc, size::SWATCH);
+                let (number, words) = if warn { (p.caution, p.caution) } else { (p.text, p.text_secondary) };
+                let mut job = LayoutJob::default();
+                let body = egui::TextStyle::Body.resolve(ui.style());
+                job.append(&n.to_string(), 0.0, TextFormat::simple(style::font(ui, style::SUBTITLE), number));
+                job.append(
+                    &format!(" {label}"),
+                    0.0,
+                    TextFormat { valign: Align::Center, ..TextFormat::simple(body, words) },
+                );
+                ui.label(job);
+                if warn {
+                    glyph(ui, icon::WARNING, p.caution);
+                }
+            });
+        })
+        .response
+}
+
+/// What the status bar says about a document after its name.
+fn status_parts(doc: &Document) -> Vec<String> {
+    let boxes = |n: usize| count(n, "manual box", "manual boxes");
+    if let Some(b) = doc.image() {
+        vec![format!("{} × {} px", b.image.width, b.image.height), boxes(b.manual.len())]
+    } else if let Some(b) = doc.pdf() {
+        vec![count(b.pages.len(), "page", "pages"), boxes(b.pages.iter().map(|p| p.manual.len()).sum())]
+    } else if let Some(t) = doc.text() {
+        vec![count(t.lines().count(), "line", "lines")]
+    } else {
+        Vec::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1966,6 +2174,18 @@ mod tests {
         assert_eq!(count(0, "page", "pages"), "0 pages");
         assert_eq!(count(1, "page", "pages"), "1 page");
         assert_eq!(count(2, "manual box", "manual boxes"), "2 manual boxes");
+    }
+
+    #[test]
+    fn status_bar_counts_pages_and_boxes() {
+        let img = Rgba { width: 1100, height: 640, pixels: zeroize::Zeroizing::new(vec![0; 1100 * 640 * 4]) };
+        let mut doc = Document::from_image("a.png".into(), img, Vec::new());
+        assert_eq!(status_parts(&doc), ["1100 × 640 px", "0 manual boxes"]);
+        doc.manual_mut().unwrap().push(PixelRect::new(1.0, 1.0, 5.0, 5.0));
+        assert_eq!(status_parts(&doc), ["1100 × 640 px", "1 manual box"]);
+        let text = zeroize::Zeroizing::new("one line".to_string());
+        let doc = Document::from_text("a.txt".into(), text, &Registry::with_default_rules(), |_| true);
+        assert_eq!(status_parts(&doc), ["1 line"]);
     }
 
     #[test]

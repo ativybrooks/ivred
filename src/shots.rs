@@ -2,7 +2,8 @@
 //! (`--features harness`), so it never exists in release builds.
 //!
 //! `ivred --shots <out_dir> --theme light|dark|hc [--image F] [--text F] [--pdf F]`
-//! opens each fake input in turn, plus the My info editor (with fake
+//! opens each fake input in turn (with the Export confirm step after the
+//! image), plus the My info editor (with fake
 //! entries) and Settings, and saves `<out_dir>/<theme>-<screen>.png` at
 //! 1280 × 800 physical pixels. High contrast uses Windows' Aquatic theme.
 //! Nothing of the user's saved settings or My info is shown or saved:
@@ -28,6 +29,8 @@ const SETTLE: f64 = 0.8;
 pub enum Setup {
     Close,
     Open(PathBuf),
+    /// The Export confirm step, for the document opened before.
+    Confirm,
     MyInfo,
     Settings,
 }
@@ -76,6 +79,9 @@ impl Shots {
         for (flag, name) in [("--image", "image"), ("--text", "text"), ("--pdf", "pdf")] {
             if let Some(f) = opt(flag) {
                 screens.push((name, Setup::Open(std::path::absolute(f).expect("valid path"))));
+                if name == "image" {
+                    screens.push(("confirm", Setup::Confirm));
+                }
             }
         }
         screens.push(("myinfo", Setup::MyInfo));

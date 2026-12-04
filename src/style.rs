@@ -309,3 +309,8 @@ fn build_style(p: &Palette, scale: f32) -> egui::Style {
     w.open = w.active;
     style
 }
+
+/// The font of one of the named text styles ([`CAPTION`], [`SUBTITLE`]…).
+pub fn font(ui: &egui::Ui, name: &str) -> FontId {
+    TextStyle::Name(name.into()).resolve(ui.style())
+}
