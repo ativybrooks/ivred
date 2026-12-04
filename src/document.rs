@@ -1,6 +1,7 @@
 //! An open document (text, image or PDF) and the redaction state the user is editing.
 
-use crate::detect::{Confidence, Match, Registry, Source};
+use crate::detect::{Confidence, Match, Registry, Rule, Source};
+use crate::myinfo::MyInfo;
 use crate::ocr::{OcrError, OcrPage, OcrText, Passes, covers, same_spot};
 use crate::pdf::PageScan;
 use crate::raster::{PixelRect, Rgba};
@@ -22,6 +23,9 @@ pub struct Item {
     pub text_idx: usize,
     /// PDF page (0 for text and images).
     pub page: usize,
+    /// Another copy of the value of `items[i]`, a ticked detection, found
+    /// elsewhere in the document (see [`Document::refresh_copies`]).
+    pub copy_of: Option<usize>,
 }
 
 pub enum OcrState {
@@ -268,6 +272,129 @@ impl Document {
                 items
             }
         };
+        self.refresh_copies();
+    }
+
+    /// Finds every other copy of each ticked value, anywhere in the document
+    /// (all pages, every reading), and lists it as a ticked item of its own,
+    /// so a value printed twice is never redacted only once. Copies are found
+    /// like My info values (see [`MyInfo::copies`]). Call it again when ticks
+    /// change: copies of values no longer ticked go away, and a copy the user
+    /// unticked stays unticked. Runs once analysis is done (not per page).
+    pub fn refresh_copies(&mut self) {
+        // (page, reading, range) of each copy, and whether it was ticked.
+        type Spot = (usize, usize, Range<usize>);
+        let old: Vec<(Spot, bool)> = self
+            .items
+            .iter()
+            .filter(|i| i.copy_of.is_some())
+            .map(|i| ((i.page, i.text_idx, i.m.range.clone()), i.checked))
+            .collect();
+        self.items.retain(|i| i.copy_of.is_none());
+        if self.analysing() {
+            return;
+        }
+        // One matcher per distinct ticked value.
+        let mut sources: Vec<(usize, Zeroizing<String>, MyInfo)> = Vec::new();
+        for (i, item) in self.items.iter().enumerate() {
+            if !item.checked || item.m.rule_id == UNREAD_RULE {
+                continue;
+            }
+            let value = Zeroizing::new(self.matched_str(item).to_string());
+            let folded = crate::fold::normalize(&value).0;
+            if sources.iter().any(|(_, v, _)| *crate::fold::normalize(v).0 == *folded) {
+                continue;
+            }
+            let matcher = MyInfo::copies(&value);
+            if !matcher.is_empty() {
+                sources.push((i, value, matcher));
+            }
+        }
+        if sources.is_empty() {
+            return;
+        }
+        let mut copies: Vec<Item> = Vec::new();
+        for reading in self.readings() {
+            for (src, _, matcher) in &sources {
+                for f in matcher.find(reading.text, reading.source) {
+                    let range = f.range;
+                    let boxes = reading.boxes(&range);
+                    if reading.positioned && boxes.is_empty() {
+                        continue;
+                    }
+                    let covered = |o: &Item| {
+                        o.checked
+                            && o.page == reading.page
+                            && if reading.positioned {
+                                boxes.iter().all(|b| o.boxes.iter().any(|a| covers(a, b) || same_spot(a, b)))
+                            } else {
+                                o.m.range.start < range.end && range.start < o.m.range.end
+                            }
+                    };
+                    if self.items.iter().chain(&copies).any(covered) {
+                        continue;
+                    }
+                    let s = &self.items[*src];
+                    let key = (reading.page, reading.text_idx, range.clone());
+                    let checked = old.iter().find(|(k, _)| *k == key).is_none_or(|(_, c)| *c);
+                    let masked = crate::mask::mask(s.m.rule_id, s.m.kind, &reading.text[range.clone()]);
+                    let m = Match { rule_id: s.m.rule_id, kind: s.m.kind, range, confidence: Confidence::High, masked };
+                    let (page, text_idx) = (reading.page, reading.text_idx);
+                    copies.push(Item { m, checked, boxes, text_idx, page, copy_of: Some(*src) });
+                }
+            }
+        }
+        self.items.extend(copies);
+    }
+
+    /// Every text the document was read as: the text itself, an image's OCR
+    /// readings, each PDF page's text layer and OCR readings.
+    fn readings(&self) -> Vec<Reading<'_>> {
+        fn ocr<'a>(out: &mut Vec<Reading<'a>>, state: &'a OcrState, page: usize, offset: usize) {
+            if let OcrState::Done { texts, .. } = state {
+                for (i, t) in texts.iter().enumerate() {
+                    out.push(Reading {
+                        text: &t.text,
+                        source: Source::Ocr,
+                        page,
+                        text_idx: i + offset,
+                        positioned: true,
+                        ocr: Some(t),
+                        chars: &[],
+                    });
+                }
+            }
+        }
+        let mut out = Vec::new();
+        match &self.body {
+            Body::Text(t) => out.push(Reading {
+                text: t,
+                source: Source::Text,
+                page: 0,
+                text_idx: 0,
+                positioned: false,
+                ocr: None,
+                chars: &[],
+            }),
+            Body::Image(b) => ocr(&mut out, &b.ocr, 0, 0),
+            Body::Pdf(b) => {
+                for (page, p) in b.pages.iter().enumerate() {
+                    if let PageState::Done { layer, ocr: o } = &p.state {
+                        out.push(Reading {
+                            text: &layer.text,
+                            source: Source::Text,
+                            page,
+                            text_idx: 0,
+                            positioned: true,
+                            ocr: None,
+                            chars: &layer.chars,
+                        });
+                        ocr(&mut out, o, page, 1);
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Matched text of an item: from the file for text documents and PDF
@@ -317,6 +444,30 @@ impl Document {
             Body::Text(_) => {}
         }
         boxes
+    }
+}
+
+/// One text the document was read as, with how to place a range of it.
+struct Reading<'a> {
+    text: &'a str,
+    source: Source,
+    page: usize,
+    /// As in [`Item::text_idx`].
+    text_idx: usize,
+    /// Ranges have boxes on the image or page (not a text document).
+    positioned: bool,
+    ocr: Option<&'a OcrText>,
+    chars: &'a [(usize, PixelRect)],
+}
+
+impl Reading<'_> {
+    /// Boxes for `range`: on OCR text the whole token, never part of it.
+    fn boxes(&self, range: &Range<usize>) -> Vec<PixelRect> {
+        match self.ocr {
+            Some(t) => t.boxes_for(&t.token_range(range)),
+            None if self.positioned => layer_boxes(self.chars, range),
+            None => Vec::new(),
+        }
     }
 }
 
@@ -373,7 +524,7 @@ const CONTINUES_GAP: f32 = 0.5;
 pub const UNREAD_CONTINUES_KIND: &str = "Unread text continuing a detected value";
 
 fn new_item(m: Match, boxes: Vec<PixelRect>, text_idx: usize, page: usize) -> Item {
-    Item { checked: m.confidence == Confidence::High, m, boxes, text_idx, page }
+    Item { checked: m.confidence == Confidence::High, m, boxes, text_idx, page, copy_of: None }
 }
 
 fn ocr_state(result: Result<OcrPage, OcrError>) -> OcrState {
@@ -475,6 +626,7 @@ fn ocr_items(
             boxes: vec![*r],
             text_idx: 0,
             page,
+            copy_of: None,
         });
     }
     items

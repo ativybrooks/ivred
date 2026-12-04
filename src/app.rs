@@ -935,8 +935,13 @@ impl IvredApp {
                                 })
                                 .body(|ui| {
                                     for &i in &idx {
+                                        let copy_of = doc.items[i].copy_of;
+                                        let label = match copy_of {
+                                            Some(s) => format!("copy of {}", doc.items[s].m.masked),
+                                            None => doc.items[i].m.masked.clone(),
+                                        };
                                         let item = &mut doc.items[i];
-                                        let mut text = RichText::new(&item.m.masked).monospace();
+                                        let mut text = RichText::new(label).monospace();
                                         if item.m.confidence == Confidence::Low {
                                             text = text.color(LOW_TEXT);
                                         }
@@ -949,6 +954,11 @@ impl IvredApp {
                                             first_item = false;
                                             if !item.m.kind.is_empty() {
                                                 r = r.on_hover_text(item.m.kind);
+                                            }
+                                            if copy_of.is_some() {
+                                                r = r.on_hover_text(
+                                                    "The same value appears here too, so it is redacted here as well.                                                      Untick it to leave this copy visible.",
+                                                );
                                             }
                                             if item.m.confidence == Confidence::Low {
                                                 r = r.on_hover_text(
@@ -1069,6 +1079,9 @@ impl IvredApp {
             }
         });
         if changed {
+            if let Some(doc) = self.doc.as_mut() {
+                doc.refresh_copies();
+            }
             self.invalidate_preview();
         }
         if let Some((page, target)) = jump {

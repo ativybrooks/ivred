@@ -603,3 +603,28 @@ fn text_layer_pages_get_one_check_pass() {
     let image = format!("{text}q 200 0 0 100 72 400 cm BI /W 2 /H 2 /CS /G /BPC 8 ID \x00\x7f\x7f\x00 EI Q\n");
     assert_eq!(passes(page_with(&image)), [Passes::Full]);
 }
+
+/// A ticked value on page 1 printed again on page 2, where no rule finds it,
+/// is listed there as a ticked copy with its own box.
+#[test]
+fn copies_are_found_on_every_page() {
+    init();
+    let bytes = build_pdf(&[
+        Page { width: 595.0, height: 842.0, rotate: 0, lines: &[(72.0, 700.0, "password: Kp9xL2vQ7mZt")] },
+        Page { width: 595.0, height: 842.0, rotate: 0, lines: &[(72.0, 500.0, "Kp9xL2vQ7mZt")] },
+    ]);
+    let registry = Registry::with_default_rules();
+    let scans = all_scans(&bytes);
+    let mut doc = Document::from_pdf("a.pdf".into(), zeroize::Zeroizing::new(bytes.clone()), scans.len());
+    for (i, s) in scans.into_iter().enumerate() {
+        let none = OcrPage { language: String::new(), lines: Vec::new(), passes: Vec::new(), unread: Vec::new() };
+        doc.set_page_scan(i, Ok((s, Ok(none))), &registry, |_| true);
+    }
+    let pw = doc.items.iter().position(|i| i.m.rule_id == "password").unwrap();
+    assert_eq!(doc.items[pw].page, 0);
+    let copies: Vec<_> = doc.items.iter().filter(|i| i.copy_of == Some(pw)).collect();
+    assert_eq!(copies.len(), 1);
+    assert!(copies[0].checked && copies[0].page == 1 && copies[0].boxes.len() == 1);
+    assert_eq!(doc.matched_str(copies[0]), "Kp9xL2vQ7mZt");
+    assert_eq!(doc.redaction_boxes_on(1, false).len(), 1);
+}

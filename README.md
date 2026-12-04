@@ -199,6 +199,14 @@ the 215 synthetic test documents without My info in them.
   copy. Results are merged, and rotated text is mapped back to the right
   place. OCR-specific fixes rejoin tokens split by spaces and correct common
   lookalikes (`0`/`O`, `1`/`I`) before the checks run.
+- **Every copy of a value.** Once detection is done, every other copy of
+  each ticked value is searched for in the whole document (all pages,
+  every OCR reading), matched like [My info](#my-info) values, and listed
+  as *copy of …*, ticked: a password that is also the shop's name, or a
+  number printed after both TEL and FAX, is redacted everywhere. Values of
+  6 characters or more also match inside longer words; shorter ones only
+  as whole words, and a number inside a longer number only when it is the
+  whole value, exactly. Untick a copy to leave it visible.
 - **Unread areas.** Regions that look like text but that no pass could read
   are outlined in purple and listed in the panel; Export and Copy ask before
   leaving them visible. Dotted lines, underlines, table borders and specks

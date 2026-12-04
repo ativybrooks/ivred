@@ -90,15 +90,34 @@ fn fold(s: &str) -> Folded {
 struct Pattern {
     folded: Folded,
     typos: u32,
+    /// Only matches standing alone, not inside a longer word.
+    whole_word: bool,
+    /// Copies only: a match that starts or ends with a digit must not
+    /// continue into more digits (a number inside a longer number is
+    /// another number)...
+    digit_bounded: bool,
+    /// ...unless it is the whole value, matched exactly (the verifier
+    /// finds that one anywhere).
+    exact_anywhere: bool,
 }
 
 impl Pattern {
     fn new(value: &str) -> Option<Self> {
         let folded = fold(value);
         let len = folded.chars.len();
-        (len >= MIN_LEN).then(|| Self { folded, typos: typos_allowed(len) })
+        (len >= MIN_LEN).then(|| Self {
+            folded,
+            typos: typos_allowed(len),
+            whole_word: true,
+            digit_bounded: false,
+            exact_anywhere: false,
+        })
     }
 }
+
+/// Copies of values this long (folded) are also found inside longer words;
+/// shorter ones only as whole words. Same limit as the verification re-scan.
+pub const COPY_SUBSTRING_LEN: usize = crate::verify::MIN_SUBSTRING_LEN;
 
 /// The patterns one value is searched as.
 fn patterns(value: &str) -> Vec<Pattern> {
@@ -136,6 +155,23 @@ impl MyInfo {
         Self { patterns: entries.iter().flat_map(|e| patterns(&e.value)).collect() }
     }
 
+    /// A matcher for other copies of `value` (a ticked detection) in the
+    /// same document: matched like My info, but a value of
+    /// [`COPY_SUBSTRING_LEN`] or more characters also counts inside a longer
+    /// word (OCR joins neighbours, and a value can be part of a longer one),
+    /// but a number only counts inside a longer one when it is the whole
+    /// value, matched exactly.
+    pub fn copies(value: &str) -> Self {
+        let mut patterns = patterns(value);
+        for (i, p) in patterns.iter_mut().enumerate() {
+            p.whole_word = p.folded.chars.len() < COPY_SUBSTRING_LEN;
+            p.digit_bounded = true;
+            // Other forms ("333 1234567" for "+39 333 1234567") don't.
+            p.exact_anywhere = i == 0;
+        }
+        Self { patterns }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.patterns.is_empty()
     }
@@ -164,7 +200,10 @@ impl Rule for MyInfo {
                 if hay.digit[r.start] && text[..bytes.start].ends_with('+') {
                     bytes.start -= 1;
                 }
-                if standalone(text, &bytes, source) {
+                if p.digit_bounded && !(p.exact_anywhere && cost == 0) && !digit_bounded(text, &bytes) {
+                    continue;
+                }
+                if !p.whole_word || standalone(text, &bytes, source) {
                     hits.push((cost, bytes));
                 }
             }
@@ -193,6 +232,14 @@ fn standalone(text: &str, range: &Range<usize>, source: Source) -> bool {
     let (before, first) = (char_before(text, range.start), char_after(text, range.start));
     let (last, after) = (char_before(text, range.end), char_after(text, range.end));
     (!before.is_some_and(is_word) || camel(before, first)) && (!after.is_some_and(is_word) || camel(last, after))
+}
+
+/// `range` of `text` doesn't start or end in the middle of a run of digits.
+fn digit_bounded(text: &str, range: &Range<usize>) -> bool {
+    use crate::detect::util::{char_after, char_before};
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    !(digit(char_before(text, range.start)) && digit(char_after(text, range.start))
+        || digit(char_before(text, range.end)) && digit(char_after(text, range.end)))
 }
 
 const NEVER: u32 = u32::MAX / 2;
@@ -332,6 +379,29 @@ mod tests {
         assert_eq!(Entry::new("x", "AB").problem(), Some("too short to search for"));
         assert_eq!(Entry::new("x", " ").problem(), Some("empty"));
         assert_eq!(Entry::new("x", "Ugo").problem(), None);
+    }
+
+    #[test]
+    fn copies_of_long_values_are_found_inside_words() {
+        let find = |value: &str, text: &'static str| -> Vec<&'static str> {
+            MyInfo::copies(value).find(text, Source::Ocr).into_iter().map(|f| &text[f.range]).collect()
+        };
+        assert_eq!(find("zenandcoffee", "WIFI: ZENANDCOFFEE2024"), ["ZENANDCOFFEE"]);
+        assert_eq!(find("07-5208680", "TEL07-5208680 FAX:07 5208680"), ["07-5208680", "07 5208680"]);
+        assert_eq!(find("me@hotmail.com", "mail me@hotmail,.com"), ["me@hotmail,.com"]);
+        // Under 6 characters: whole words only.
+        assert_eq!(find("Ugo12", "Ugo12 HUgo12x"), ["Ugo12"]);
+        assert!(find("Ugo12", "xugo12").is_empty());
+        // Digits are never edited.
+        assert!(find("8850199320722", "8850199320723").is_empty());
+        // Inside a longer number only an exact copy counts: an OCR-misread
+        // one there is more likely another number.
+        assert_eq!(find("019932072", "885019932072: 1"), ["019932072"]);
+        assert!(find("ABX0023885", "Bill ABY00238851").is_empty());
+        assert_eq!(find("ABX0023885", "Bill ABY0023885 x"), ["ABY0023885"]);
+        // A shorter form of a phone number doesn't count there either.
+        assert!(find("002 0023885", "Bill 20180209513200023885").is_empty());
+        assert_eq!(find("+39 3331234567", "tel 3331234567"), ["3331234567"]);
     }
 
     #[test]

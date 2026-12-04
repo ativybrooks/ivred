@@ -134,3 +134,32 @@ fn random_strings_never_duplicate_a_specific_rule() {
     assert!(got.iter().any(|(r, _)| *r == "password"), "{got:#?}");
     assert_eq!(got.iter().filter(|(r, _)| *r == "api_keys").count(), 2, "{got:#?}");
 }
+
+/// A ticked value printed again where no rule finds it (here a password
+/// repeated without its label) is listed as a ticked copy and redacted too.
+#[test]
+fn other_copies_of_ticked_values_are_redacted() {
+    use ivred::document::Document;
+    let registry = Registry::with_default_rules();
+    let text = "db_password: Kp9xL2vQ7mZt\nReminder: the code is Kp9xL2vQ7mZt (in the log as kp9xl2vq7mztOK).\n";
+    let mut doc = Document::from_text("a.txt".into(), zeroize::Zeroizing::new(text.into()), &registry, |_| true);
+    let pw = doc.items.iter().position(|i| i.m.rule_id == "password" && i.copy_of.is_none()).unwrap();
+    let copies: Vec<&str> =
+        doc.items.iter().filter(|i| i.copy_of == Some(pw)).map(|i| &text[i.m.range.clone()]).collect();
+    // 12 characters: also found inside a longer word.
+    assert_eq!(copies, ["Kp9xL2vQ7mZt", "kp9xl2vq7mzt"]);
+    assert!(doc.items.iter().filter(|i| i.copy_of.is_some()).all(|i| i.checked && i.m.rule_id == "password"));
+    let out = doc.redacted_text().unwrap();
+    assert!(!out.to_lowercase().contains("kp9xl2vq7mzt"), "{}", out.as_str());
+
+    // A copy the user unticks stays unticked; unticking the value itself
+    // drops its copies.
+    let first = doc.items.iter().position(|i| i.copy_of.is_some()).unwrap();
+    doc.items[first].checked = false;
+    doc.refresh_copies();
+    let states: Vec<bool> = doc.items.iter().filter(|i| i.copy_of.is_some()).map(|i| i.checked).collect();
+    assert_eq!(states, [false, true]);
+    doc.items[pw].checked = false;
+    doc.refresh_copies();
+    assert!(doc.items.iter().all(|i| i.copy_of.is_none()));
+}

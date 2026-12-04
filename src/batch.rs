@@ -300,8 +300,15 @@ fn process(path: &Path, out_dir: &Path, registry: &Registry, settings: &Settings
             }
             None => format!("\"range\":[{},{}]", item.m.range.start, item.m.range.end),
         };
+        // A copy of another detection: its index, and whether the two read
+        // the same after folding (no text is written).
+        let copy = item.copy_of.map_or(String::new(), |src| {
+            let same = crate::fold::normalize(doc.matched_str(item)).0
+                == crate::fold::normalize(doc.matched_str(&doc.items[src])).0;
+            format!(",\"copy_of\":{src},\"copy_exact\":{same}")
+        });
         rep.detections.push(format!(
-            "{{\"rule\":{},\"kind\":{},\"confidence\":\"{conf}\",\"checked\":{},\"page\":{},{location}}}",
+            "{{\"rule\":{},\"kind\":{},\"confidence\":\"{conf}\",\"checked\":{},\"page\":{},{location}{copy}}}",
             json_str(item.m.rule_id),
             json_str(item.m.kind),
             item.checked,
