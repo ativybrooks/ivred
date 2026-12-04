@@ -98,6 +98,9 @@ pub struct IvredApp {
     pub look: Look,
     /// Export/Copy waiting for the confirm step (marks still need a look).
     confirm_output: Option<Output>,
+    /// Focus the confirm step's "Review first" when it next shows, so
+    /// Enter never exports by reflex.
+    confirm_focus: bool,
     registry: Registry,
     /// Rule on/off switches.
     enabled: HashMap<&'static str, bool>,
@@ -184,6 +187,7 @@ impl IvredApp {
             hwnd,
             look,
             confirm_output: None,
+            confirm_focus: false,
             registry,
             enabled,
             store_dir,
@@ -251,7 +255,11 @@ impl IvredApp {
         match setup {
             Setup::Close => self.close_doc(),
             Setup::Open(path) => self.open_path(ctx, &path),
-            Setup::Confirm => self.confirm_output = Some(Output::Export),
+            Setup::Confirm => {
+                self.confirm_output = Some(Output::Export);
+                self.confirm_focus = true;
+                self.look.show_focus();
+            }
             Setup::MyInfo => self.toggle_my_info(),
             Setup::Settings => self.show_settings = true,
         }
@@ -486,6 +494,8 @@ impl IvredApp {
         self.readable_marks.clear();
         if self.doc.as_ref().is_some_and(|d| d.counts().needing_a_look() > 0) {
             self.confirm_output = Some(what);
+            self.confirm_focus = true;
+            self.look.show_focus();
             return;
         }
         self.run(ctx, what);
@@ -514,7 +524,7 @@ impl IvredApp {
         let pdf = doc.pdf().is_some();
         let verb = if what == Output::Export { "Export" } else { "Copy" };
         let title = format!("{} a look", count(look.len(), "mark still needs", "marks still need"));
-        let (mut go, mut review) = (false, false);
+        let (mut go, mut black_out, mut review) = (false, false, false);
         let mut jump: Option<(usize, Option<PixelRect>)> = None;
         let rule_label = |id: &str| self.registry.rules().iter().find(|r| r.id() == id).map_or("", |r| r.label());
         let id = egui::Id::unique("ivred-confirm-output");
@@ -593,13 +603,27 @@ impl IvredApp {
             });
             d.footer(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    review = widgets::dialog_button(ui, None, "Review first", Kind::Standard).clicked();
+                    // Right to left: the Windows order reads Export, Black
+                    // out these and export, Review first.
+                    let first = widgets::dialog_button(ui, None, "Review first", Kind::Standard);
+                    if std::mem::take(&mut self.confirm_focus) {
+                        first.request_focus();
+                    }
+                    review = first.clicked();
+                    let safe = format!("Black out these and {}", verb.to_lowercase());
+                    black_out = widgets::dialog_button(ui, None, &safe, Kind::Standard)
+                        .on_hover_text("Tick every mark listed above, so each is blacked out too")
+                        .clicked();
                     let icon = if what == Output::Export { icon::EXPORT } else { icon::COPY };
                     go = widgets::dialog_button(ui, Some(icon), verb, Kind::Accent).clicked();
                 });
             });
         });
-        if go {
+        if black_out && let Some(doc) = &mut self.doc {
+            doc.tick_needing_a_look();
+            self.invalidate_preview();
+        }
+        if go || black_out {
             self.confirm_output = None;
             self.run(ctx, what);
         } else if review || escape || jump.is_some() {

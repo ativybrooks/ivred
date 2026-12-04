@@ -275,6 +275,17 @@ impl Document {
         v
     }
 
+    /// Ticks every mark that needs a look, so all of them are blacked out
+    /// (the confirm step's "Black out these"). Returns how many.
+    pub fn tick_needing_a_look(&mut self) -> usize {
+        let look = self.needing_a_look();
+        for &i in &look {
+            self.items[i].checked = true;
+        }
+        self.refresh_copies();
+        look.len()
+    }
+
     pub fn set_ocr_result(
         &mut self,
         result: Result<OcrPage, OcrError>,
@@ -810,6 +821,11 @@ mod tests {
         let card = doc.items.iter().position(|i| i.m.rule_id == "card").unwrap();
         doc.items[card].checked = true;
         assert_eq!(doc.counts().needing_a_look(), 1);
+
+        // "Black out these": the rest is ticked; left-visible marks stay so.
+        doc.items[card].checked = false;
+        assert_eq!(doc.tick_needing_a_look(), 2);
+        assert_eq!(doc.counts(), Counts { redacted: 3, visible: 1, check: 0, unread: 0 });
     }
 
     /// pdf_014: OCR read "key: 3342116195:AAnVE1" and stopped; the rest of

@@ -93,6 +93,12 @@ impl Look {
         });
     }
 
+    /// Shows the focus ring from now on, as after a key press: for focus
+    /// moved by the app (a dialog's default button).
+    pub fn show_focus(&mut self) {
+        self.keyboard_focus = true;
+    }
+
     fn apply(&self, ctx: &egui::Context) {
         let style = build_style(&self.palette, self.appearance.text_scale);
         let current = Current { palette: self.palette, text_scale: self.appearance.text_scale };
