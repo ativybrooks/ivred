@@ -22,6 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "THIRD_PARTY_NOTICES.txt"
+ICON_FONT_LICENCE = ROOT / "assets" / "icon" / "OFL-YujiBoku.txt"
 TARGET = "x86_64-pc-windows-msvc"
 LICENCE_FILE = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense)([-_.].*)?$", re.I)
 
@@ -94,6 +95,15 @@ def render(pkgs):
         "of the libraries compiled into it are in the folder licenses/pdfium/ of",
         "the release zip; the pdfium-binaries licence is",
         "licenses/pdfium-binaries.txt.",
+        "",
+        "Yuji Boku (app icon)",
+        "--------------------",
+        "",
+        "The kanji in the app icon is drawn from the glyph outlines of the Yuji",
+        "Boku font (https://github.com/Kinutafontfactory/Yuji), under the SIL Open",
+        "Font License 1.1:",
+        "",
+        ICON_FONT_LICENCE.read_text("utf-8").replace("\r\n", "\n").strip("\n"),
         "",
         "Rust crates compiled into ivred.exe",
         "-----------------------------------",

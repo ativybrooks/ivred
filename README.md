@@ -550,9 +550,10 @@ decoded strings and streams, raw bytes, leftover structure); `--self-test`
 first proves it finds every planted item in the original files.
 `reportlab` and `pypdf` are pinned development tools and are never shipped.
 
-`tools/make_icon.py` builds `assets/icon.ico` and `assets/icon.png` from the
-hand-written SVGs in `assets/icon/` (a 256 px master plus hand-tuned 16, 20,
-24 and 32 px versions). `tools/make_demo.py`
+The app icon is the kanji 秘 ("secret") on a red seal. `assets/icon/` holds
+its SVG sources (a 256 px master plus hand-tuned 16, 20, 24 and 32 px
+versions) and the licence of the Yuji Boku font its outline comes from;
+`assets/icon.ico` and `assets/icon.png` are exported from them. `tools/make_demo.py`
 and `tools/make_hero.py` rebuild the README images from fake data.
 `tools/make_demo_gif.py` records `docs/demo.gif`: it runs a harness build as
 `ivred --demo <image> <frames_dir>`, which plays a scripted sequence with

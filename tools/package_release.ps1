@@ -6,7 +6,7 @@
 #   pdfium.dll                 the pinned PDFium; ivred loads it only from
 #                              its own folder and only if its SHA-256 matches
 #   LICENSE.txt                ivred's licence (MIT)
-#   THIRD_PARTY_NOTICES.txt    licences of every crate compiled into the exe
+#   THIRD_PARTY_NOTICES.txt    licences of every crate compiled into the exe and the icon font
 #   licenses/pdfium/           PDFium's licence and those of its libraries
 #   licenses/pdfium-binaries.txt
 #
