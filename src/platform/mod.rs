@@ -114,3 +114,19 @@ pub fn set_window_icon(owner: WindowId) {
 pub fn set_capture_protection(owner: WindowId, on: bool) -> CaptureProtection {
     imp::set_capture_protection(owner, on)
 }
+
+/// How Windows is set to look: app mode, high contrast and text size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Appearance {
+    /// "Choose your app mode" is Dark.
+    pub dark: bool,
+    /// A high-contrast theme is on: its system colours.
+    pub high_contrast: Option<crate::tokens::SystemColors>,
+    /// Settings > Accessibility > Text size, 1.0 to 2.25.
+    pub text_scale: f32,
+}
+
+/// Reads the current [`Appearance`]. Cheap enough to call every second or so.
+pub fn appearance() -> Appearance {
+    imp::appearance()
+}

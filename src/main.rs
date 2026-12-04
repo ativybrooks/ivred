@@ -4,6 +4,8 @@
 mod app;
 #[cfg(feature = "harness")]
 mod demo;
+mod paint;
+mod style;
 
 use eframe::egui;
 
@@ -59,7 +61,8 @@ fn main() -> eframe::Result {
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
             let window = window_id(cc);
             ivred::platform::set_window_icon(window);
-            let mut app = app::IvredApp::new(window);
+            let look = style::Look::new(&cc.egui_ctx);
+            let mut app = app::IvredApp::new(window, look);
             #[cfg(feature = "harness")]
             if let Some(demo) = demo {
                 app.demo = Some(demo);

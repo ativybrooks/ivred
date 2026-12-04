@@ -51,3 +51,7 @@ pub fn protect(_plain: &[u8]) -> Result<Vec<u8>, String> {
 pub fn unprotect(_sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
     Err("Reading My info is not supported on this platform yet.".into())
 }
+
+pub fn appearance() -> super::Appearance {
+    super::Appearance { dark: false, high_contrast: None, text_scale: 1.0 }
+}

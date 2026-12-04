@@ -1,5 +1,7 @@
 //! The egui application: toolbar, preview and Detected panel.
 
+use crate::paint::{self, BoxState};
+use crate::style::{self, Look};
 use eframe::egui::{
     self, Align, Checkbox, Color32, CursorIcon, FontId, Key, Layout, Modifiers, Pos2, Rect, RichText, ScrollArea,
     Sense, Stroke, StrokeKind, TextFormat, TextureHandle, TextureOptions, Vec2,
@@ -21,6 +23,7 @@ use ivred::raster::{self, PixelRect, Rgba};
 use ivred::redact::BLOCK;
 use ivred::store;
 use ivred::text_io::{self, FileKind};
+use ivred::tokens::{radius, size, space};
 use ivred::verify;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -36,17 +39,6 @@ const FILTERS: &[FileFilter] = &[
     FileFilter { name: "Images", extensions: &["png", "jpg", "jpeg", "webp", "bmp"] },
     FileFilter { name: "PDF documents", extensions: &["pdf"] },
 ];
-
-const PAPER: Color32 = Color32::from_gray(248);
-const PAPER_TEXT: Color32 = Color32::from_gray(25);
-const HIGHLIGHT: Color32 = Color32::from_rgb(255, 214, 102);
-const HIGHLIGHT_LOW: Color32 = Color32::from_rgb(255, 160, 90);
-const LOW_TEXT: Color32 = Color32::from_rgb(230, 140, 60);
-const ERROR_TEXT: Color32 = Color32::from_rgb(230, 80, 80);
-const OK_TEXT: Color32 = Color32::from_rgb(110, 200, 120);
-const DRAW_OUTLINE: Color32 = Color32::from_rgb(220, 40, 40);
-/// Outline for text-like areas OCR could not read.
-const UNREAD: Color32 = Color32::from_rgb(200, 60, 200);
 
 type OcrMessage = (u64, Result<OcrPage, OcrError>);
 /// (document generation, page index, analysed page)
@@ -102,6 +94,8 @@ enum Output {
 
 pub struct IvredApp {
     hwnd: WindowId,
+    /// Fonts, colours and sizes, following the Windows theme.
+    pub look: Look,
     /// Export/Copy waiting for the user's answer about unread areas.
     confirm_unread: Option<Output>,
     registry: Registry,
@@ -166,7 +160,7 @@ pub struct IvredApp {
 }
 
 impl IvredApp {
-    pub fn new(hwnd: WindowId) -> Self {
+    pub fn new(hwnd: WindowId, look: Look) -> Self {
         let store_dir = store::dir();
         let settings = store_dir.as_deref().map(store::load_settings).unwrap_or_default();
         let (my_info, my_info_error) = match store_dir.as_deref().map(store::load_my_info) {
@@ -185,6 +179,7 @@ impl IvredApp {
         let capture = platform::set_capture_protection(hwnd, capture_on);
         Self {
             hwnd,
+            look,
             confirm_unread: None,
             registry,
             enabled,
@@ -471,13 +466,13 @@ impl IvredApp {
         let verb = if what == Output::Export { "Export" } else { "Copy" };
         let mut answer = None;
         let modal = egui::Modal::new(egui::Id::unique("confirm_unread")).show(ctx, |ui| {
-            ui.set_max_width(380.0);
+            ui.set_max_width(size::DIALOG_WIDTH);
             ui.heading("Unread text");
             ui.label(format!(
                 "{n} area(s) couldn't be read and will stay visible. They look like text that OCR could not \
                  recognise, so they may contain sensitive data."
             ));
-            ui.add_space(8.0);
+            ui.add_space(space::S);
             ui.horizontal(|ui| {
                 if ui.button("Redact them").clicked() {
                     answer = Some(true);
@@ -684,14 +679,14 @@ impl IvredApp {
         let mut close = false;
         let mut jump: Option<(usize, PixelRect)> = None;
         let modal = egui::Modal::new(egui::Id::unique("blocked")).show(ctx, |ui| {
-            ui.set_max_width(440.0);
+            ui.set_max_width(size::DIALOG_WIDTH);
             ui.heading(format!("{} item(s) still readable", blocked.findings.len()));
             ui.label(format!(
                 "The {verb} was checked before it was {done}, and these ticked values can still be read in \
                  it, so nothing was {done}. Cover each one with a box (they're outlined in red) and try again."
             ));
-            ui.add_space(6.0);
-            ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+            ui.add_space(space::S);
+            ScrollArea::vertical().max_height(size::DIALOG_LIST_HEIGHT).show(ui, |ui| {
                 for f in &blocked.findings {
                     let Some(item) = doc.items.get(f.item) else { continue };
                     let rule =
@@ -708,7 +703,7 @@ impl IvredApp {
                     });
                 }
             });
-            ui.add_space(8.0);
+            ui.add_space(space::S);
             close = ui.button("Close").clicked();
         });
         if close || modal.should_close() || jump.is_some() {
@@ -871,6 +866,7 @@ impl IvredApp {
     }
 
     fn detected_panel(&mut self, ui: &mut egui::Ui) {
+        let p = self.look.palette;
         ui.heading("Detected");
         ui.separator();
         let Some(doc) = &mut self.doc else {
@@ -891,13 +887,13 @@ impl IvredApp {
                         });
                     }
                     OcrState::Done { language, .. } => _ = ui.weak(format!("OCR language: {language}")),
-                    OcrState::Failed(e) => _ = ui.colored_label(ERROR_TEXT, e.to_string()),
+                    OcrState::Failed(e) => _ = ui.colored_label(p.critical, e.to_string()),
                 }
-                ui.add_space(4.0);
+                ui.add_space(space::XS);
             }
             if let Some(body) = doc.pdf() {
-                pdf_status(ui, body);
-                ui.add_space(4.0);
+                pdf_status(ui, body, &p);
+                ui.add_space(space::XS);
             }
             if doc.items.is_empty() && !doc.analysing() {
                 ui.label("Nothing detected.");
@@ -947,7 +943,7 @@ impl IvredApp {
                                         let item = &mut doc.items[i];
                                         let mut text = RichText::new(label).monospace();
                                         if item.m.confidence == Confidence::Low {
-                                            text = text.color(LOW_TEXT);
+                                            text = text.color(p.caution);
                                         }
                                         ui.horizontal(|ui| {
                                             let mut r = ui.checkbox(&mut item.checked, text);
@@ -990,7 +986,7 @@ impl IvredApp {
                         if !unread.is_empty() {
                             ui.separator();
                             ui.colored_label(
-                                UNREAD,
+                                p.caution,
                                 format!("{} area(s) look like text that OCR could not read. Check them:", unread.len()),
                             );
                             let checked = unread.iter().filter(|&&i| doc.items[i].checked).count();
@@ -1098,8 +1094,9 @@ impl IvredApp {
     }
 
     fn build_text_preview(&self, doc: &Document, text: &str) -> LayoutJob {
-        let font = FontId::monospace(14.0 * self.zoom);
-        let plain = TextFormat { font_id: font.clone(), color: PAPER_TEXT, ..Default::default() };
+        let p = self.look.palette;
+        let font = FontId::monospace(size::TEXT_DOC_FONT * self.zoom);
+        let plain = TextFormat { font_id: font.clone(), color: p.paper_text, ..Default::default() };
         let mut job = LayoutJob::default();
         job.wrap.max_width = f32::INFINITY;
         let push = |job: &mut LayoutJob, s: &str, fmt: TextFormat| {
@@ -1130,11 +1127,11 @@ impl IvredApp {
             if checked {
                 // Exactly what the export will contain: one █ per char, black.
                 let blocks: String = s.chars().map(|c| if c == '\n' || c == '\r' { c } else { BLOCK }).collect();
-                let fmt = TextFormat { color: Color32::BLACK, background: Color32::BLACK, ..plain.clone() };
+                let fmt = TextFormat { color: p.paper_redact, background: p.paper_redact, ..plain.clone() };
                 push(&mut job, &blocks, fmt);
             } else if high || low {
-                let bg = if high { HIGHLIGHT } else { HIGHLIGHT_LOW };
-                push(&mut job, s, TextFormat { color: Color32::BLACK, background: bg, ..plain.clone() });
+                let bg = if high { p.paper_visible } else { p.paper_check };
+                push(&mut job, s, TextFormat { color: p.paper_highlight_text, background: bg, ..plain.clone() });
             } else {
                 push(&mut job, s, plain.clone());
             }
@@ -1143,13 +1140,14 @@ impl IvredApp {
     }
 
     fn preview_area(&mut self, ui: &mut egui::Ui) {
+        let p = self.look.palette;
         let Some(doc) = &self.doc else {
             ui.centered_and_justified(|ui| {
                 ui.label(
                     RichText::new(
                         "Drop a file here, or use Open / Paste\n\nText: TXT, MD, CSV, JSON, LOG\nImages: PNG, JPG, WebP, BMP\nPDF",
                     )
-                    .size(18.0)
+                    .text_style(egui::TextStyle::Name(style::SUBTITLE.into()))
                     .weak(),
                 );
             });
@@ -1161,7 +1159,7 @@ impl IvredApp {
             }
             let job = self.preview.clone().expect("built above");
             // Light "paper" so the black boxes stand out in both themes.
-            egui::Frame::new().fill(PAPER).inner_margin(12.0).corner_radius(4.0).show(ui, |ui| {
+            egui::Frame::new().fill(p.paper).inner_margin(space::M).corner_radius(radius::CONTROL).show(ui, |ui| {
                 ScrollArea::both().auto_shrink(false).show(ui, |ui| {
                     // Not selectable: the preview must not become a way to copy text out.
                     ui.add(egui::Label::new(job).selectable(false).extend());
@@ -1179,7 +1177,7 @@ impl IvredApp {
                 "Note: OCR can miss text, check the image before exporting."
             };
             egui::Panel::bottom("ocr_note").show_separator_line(false).show(ui, |ui| {
-                ui.colored_label(LOW_TEXT, note);
+                ui.colored_label(p.caution, note);
             });
             self.image_preview(ui);
         }
@@ -1196,6 +1194,7 @@ impl IvredApp {
             drag_from,
             scroll_to,
             readable_marks,
+            look,
             ..
         } = self
         else {
@@ -1204,12 +1203,13 @@ impl IvredApp {
         let Some((iw, ih)) = doc.canvas_size() else { return };
         let page = doc.current_page();
         if *fit_pending {
-            let avail = ui.available_size() - Vec2::splat(16.0);
+            let avail = ui.available_size() - Vec2::splat(space::L);
             *zoom = (avail.x / iw as f32).min(avail.y / ih as f32).clamp(0.05, 1.0);
             *fit_pending = false;
         }
         let zoom = *zoom;
         let pad = *padding;
+        let p = look.palette;
         let length = doc.length_context(page, *hide_length);
         // Checked boxes are shown exactly as they will be burned.
         let shown = |item: &Item, b: &PixelRect| if item.checked { burned_box(item, *b, length.as_ref()) } else { *b };
@@ -1238,26 +1238,29 @@ impl IvredApp {
             for item in doc.items.iter().filter(|i| i.page == page) {
                 for b in item.boxes.iter().map(|b| shown(item, b)) {
                     let b = &b;
-                    if item.checked {
-                        painter.rect_filled(burn_rect(b), 0.0, Color32::BLACK);
+                    let state = if item.checked {
+                        BoxState::Redact
+                    } else if item.m.rule_id == UNREAD_RULE {
+                        BoxState::Unread
+                    } else if item.m.confidence == Confidence::Low {
+                        BoxState::Check
                     } else {
-                        let color = if item.m.rule_id == UNREAD_RULE {
-                            UNREAD
-                        } else if item.m.confidence == Confidence::Low {
-                            HIGHLIGHT_LOW
-                        } else {
-                            HIGHLIGHT
-                        };
-                        painter.rect_stroke(burn_rect(b), 0.0, Stroke::new(2.0, color), StrokeKind::Outside);
-                    }
+                        BoxState::Visible
+                    };
+                    paint::state_box(&painter, burn_rect(b), state, &p);
                 }
             }
             for b in doc.manual() {
-                painter.rect_filled(burn_rect(b), 0.0, Color32::BLACK);
+                paint::state_box(&painter, burn_rect(b), BoxState::Redact, &p);
             }
             // Where a blocked export could still read a ticked value.
             for (_, b) in readable_marks.iter().filter(|(p, _)| *p == page) {
-                painter.rect_stroke(burn_rect(b), 0.0, Stroke::new(3.0, ERROR_TEXT), StrokeKind::Outside);
+                painter.rect_stroke(
+                    burn_rect(b),
+                    0.0,
+                    Stroke::new(size::ALERT_STROKE, p.critical),
+                    StrokeKind::Outside,
+                );
             }
 
             // Draw a new box by dragging.
@@ -1273,7 +1276,7 @@ impl IvredApp {
                     rect.min + Vec2::new(r.x, r.y) * zoom,
                     rect.min + Vec2::new(r.right(), r.bottom()) * zoom,
                 );
-                painter.rect_stroke(screen, 0.0, Stroke::new(1.5, DRAW_OUTLINE), StrokeKind::Outside);
+                painter.rect_stroke(screen, 0.0, Stroke::new(size::DRAWING_STROKE, p.drawing), StrokeKind::Outside);
             }
             if resp.drag_stopped()
                 && let (Some(from), Some(to)) = (drag_from.take(), current)
@@ -1311,12 +1314,13 @@ impl IvredApp {
 
     /// Prev / Next and the page counter above a PDF.
     fn page_bar(&mut self, ui: &mut egui::Ui) {
+        let p = self.look.palette;
         let Some(body) = self.doc.as_ref().and_then(Document::pdf) else { return };
         let (current, count) = (body.current, body.pages.len());
         let state = match &body.pages[current].state {
-            PageState::Pending => Some((LOW_TEXT, "analysing…".to_string())),
-            PageState::Failed(e) => Some((ERROR_TEXT, format!("could not be read: {e}"))),
-            PageState::Done { ocr: OcrState::Failed(e), .. } => Some((ERROR_TEXT, format!("OCR failed: {e}"))),
+            PageState::Pending => Some((p.caution, "analysing…".to_string())),
+            PageState::Failed(e) => Some((p.critical, format!("could not be read: {e}"))),
+            PageState::Done { ocr: OcrState::Failed(e), .. } => Some((p.critical, format!("OCR failed: {e}"))),
             PageState::Done { .. } => None,
         };
         let mut go = None;
@@ -1339,6 +1343,7 @@ impl IvredApp {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let p = self.look.palette;
         ui.horizontal(|ui| {
             if let Some(job) = &self.export_job {
                 ui.spinner();
@@ -1351,12 +1356,12 @@ impl IvredApp {
                     (Stage::Checking, false) => "Checking that nothing ticked is still readable…".to_string(),
                 });
             } else if let Some(err) = &self.error {
-                ui.colored_label(ERROR_TEXT, err);
+                ui.colored_label(p.critical, err);
                 if ui.small_button("Dismiss").clicked() {
                     self.error = None;
                 }
             } else if let Some(info) = &self.info {
-                ui.colored_label(OK_TEXT, info);
+                ui.colored_label(p.success, info);
                 if ui.small_button("OK").clicked() {
                     self.info = None;
                 }
@@ -1478,14 +1483,18 @@ impl IvredApp {
 
     /// The My info editor: the only place values are shown in full.
     fn my_info_window(&mut self, ctx: &egui::Context) {
+        let p = self.look.palette;
         let Some(mut draft) = self.my_info_draft.take() else { return };
         let mut open = true;
         let (mut save, mut cancel, mut delete_all) = (false, false, false);
         let mut remove = None;
         let (mut split, mut keep_whole) = (None, None);
-        egui::Window::new("My info").open(&mut open).resizable(true).collapsible(false).default_width(560.0).show(
-            ctx,
-            |ui| {
+        egui::Window::new("My info")
+            .open(&mut open)
+            .resizable(true)
+            .collapsible(false)
+            .default_width(size::MY_INFO_WIDTH)
+            .show(ctx, |ui| {
                 ui.add(
                     egui::Label::new(
                         "Your own details (names, address, usernames, numbers). They are always found and redacted, \
@@ -1509,7 +1518,7 @@ impl IvredApp {
                 );
                 ui.separator();
                 if let Some(e) = &self.my_info_error {
-                    ui.colored_label(ERROR_TEXT, e);
+                    ui.colored_label(p.critical, e);
                     ui.label("Delete everything to start a new list.");
                 } else {
                     // Text pasted this frame: a single-line field joins its
@@ -1520,7 +1529,7 @@ impl IvredApp {
                             _ => None,
                         })
                     });
-                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(size::MY_INFO_LIST_HEIGHT).show(ui, |ui| {
                         for (i, e) in draft.iter_mut().enumerate() {
                             ui.push_id(i, |ui| {
                                 ui.horizontal(|ui| {
@@ -1528,13 +1537,13 @@ impl IvredApp {
                                         egui::TextEdit::singleline(&mut *e.label)
                                             .hint_text("Label (optional)")
                                             .char_limit(myinfo::MAX_LABEL_LEN)
-                                            .desired_width(130.0),
+                                            .desired_width(size::MY_INFO_LABEL_WIDTH),
                                     );
                                     let value = ui.add(
                                         egui::TextEdit::singleline(&mut *e.value)
                                             .hint_text("One value, e.g. Mario Rossi")
                                             .char_limit(myinfo::MAX_VALUE_LEN)
-                                            .desired_width(290.0),
+                                            .desired_width(size::MY_INFO_VALUE_WIDTH),
                                     );
                                     if value.changed()
                                         && let Some(p) = &pasted
@@ -1547,8 +1556,8 @@ impl IvredApp {
                                     }
                                 });
                                 match e.problem() {
-                                    Some(p) if !e.value.is_empty() => {
-                                        ui.colored_label(LOW_TEXT, format!("Not searched: this value is {p}."));
+                                    Some(problem) if !e.value.is_empty() => {
+                                        ui.colored_label(p.caution, format!("Not searched: this value is {problem}."));
                                     }
                                     Some(_) => {}
                                     None => {
@@ -1557,7 +1566,7 @@ impl IvredApp {
                                         if !parts.is_empty() && !kept {
                                             ui.horizontal_wrapped(|ui| {
                                                 ui.colored_label(
-                                                    LOW_TEXT,
+                                                    p.caution,
                                                     format!(
                                                         "This looks like {} values. Each entry is matched as a whole, \
                                                          so put one value per entry.",
@@ -1594,7 +1603,7 @@ impl IvredApp {
                                         }
                                     }
                                 }
-                                ui.add_space(4.0);
+                                ui.add_space(space::XS);
                             });
                         }
                     });
@@ -1608,9 +1617,9 @@ impl IvredApp {
                     let editable = self.my_info_error.is_none();
                     save = ui.add_enabled(editable, egui::Button::new("Save")).clicked();
                     cancel = ui.button("Cancel").clicked();
-                    ui.add_space(24.0);
+                    ui.add_space(space::XL);
                     if self.confirm_delete_my_info {
-                        ui.colored_label(ERROR_TEXT, "Delete every entry and the file?");
+                        ui.colored_label(p.critical, "Delete every entry and the file?");
                         delete_all = ui.button("Delete everything").clicked();
                         if ui.button("Keep").clicked() {
                             self.confirm_delete_my_info = false;
@@ -1619,8 +1628,7 @@ impl IvredApp {
                         self.confirm_delete_my_info = true;
                     }
                 });
-            },
-        );
+            });
         if let Some(i) = split {
             let parts = myinfo::split_values(&draft[i].value);
             myinfo::split_entry(&mut draft, i, &parts);
@@ -1641,13 +1649,34 @@ impl IvredApp {
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {
+        let p = self.look.palette;
         let mut open = self.show_settings;
         let mut rescan = false;
+        // Taller than small windows: the content scrolls.
+        let max_height = ctx.content_rect().height() - 2.0 * space::XXL - size::DIALOG_CHROME;
         egui::Window::new("Settings").open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
+            ScrollArea::vertical()
+                .max_height(max_height)
+                .min_scrolled_height(max_height)
+                .show(ui, |ui| self.settings_body(ui, &mut rescan, &p));
+        });
+        self.show_settings = open;
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.save_settings();
+        }
+        if rescan && let Some(mut doc) = self.doc.take() {
+            doc.rescan(&self.registry, self.is_enabled());
+            self.doc = Some(doc);
+            self.invalidate_preview();
+        }
+    }
+
+    fn settings_body(&mut self, ui: &mut egui::Ui, rescan: &mut bool, p: &ivred::tokens::Palette) {
+        {
             ui.strong("Detection rules");
             for rule in self.registry.rules() {
                 let on = self.enabled.entry(rule.id()).or_insert(true);
-                rescan |= ui.checkbox(on, rule.label()).changed();
+                *rescan |= ui.checkbox(on, rule.label()).changed();
             }
             ui.separator();
             ui.strong("Boxes");
@@ -1687,14 +1716,14 @@ impl IvredApp {
                 self.capture = platform::set_capture_protection(self.hwnd, self.capture_on);
             }
             let (color, text) = match self.capture {
-                CaptureProtection::Excluded => (OK_TEXT, "Active: the window is invisible to captures."),
+                CaptureProtection::Excluded => (p.success, "Active: the window is invisible to captures."),
                 CaptureProtection::Blackout => (
-                    LOW_TEXT,
+                    p.caution,
                     "Active (fallback): this Windows version is older than 10 2004, so captures show the window \
                      as a black rectangle instead of hiding it.",
                 ),
-                CaptureProtection::Off => (LOW_TEXT, "Off: screenshots and screen sharing can see this window."),
-                CaptureProtection::Unavailable => (ERROR_TEXT, "Not available: Windows refused capture protection."),
+                CaptureProtection::Off => (p.caution, "Off: screenshots and screen sharing can see this window."),
+                CaptureProtection::Unavailable => (p.critical, "Not available: Windows refused capture protection."),
             };
             ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
             ui.separator();
@@ -1706,37 +1735,24 @@ impl IvredApp {
                 None => "Settings can't be saved: Windows didn't say where the AppData folder is.".into(),
             };
             ui.add(egui::Label::new(RichText::new(note).weak()).wrap());
-        });
-        self.show_settings = open;
-        if !ctx.input(|i| i.pointer.any_down()) {
-            self.save_settings();
-        }
-        if rescan && let Some(mut doc) = self.doc.take() {
-            doc.rescan(&self.registry, self.is_enabled());
-            self.doc = Some(doc);
-            self.invalidate_preview();
         }
     }
 
     fn drop_overlay(&self, ctx: &egui::Context) {
+        let p = self.look.palette;
         if ctx.input(|i| i.raw.hovered_files.is_empty()) {
             return;
         }
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("ivred_drop")));
         let rect = ctx.content_rect();
-        painter.rect_filled(rect, 0.0, Color32::from_black_alpha(180));
-        painter.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "Drop to open",
-            FontId::proportional(28.0),
-            Color32::WHITE,
-        );
+        painter.rect_filled(rect, 0.0, p.bg.gamma_multiply(0.92));
+        let font = ctx.global_style().text_styles[&egui::TextStyle::Name(style::TITLE.into())].clone();
+        painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Drop to open", font, p.text);
     }
 }
 
 /// Analysis progress, OCR languages and page errors for a PDF.
-fn pdf_status(ui: &mut egui::Ui, body: &ivred::document::PdfBody) {
+fn pdf_status(ui: &mut egui::Ui, body: &ivred::document::PdfBody, p: &ivred::tokens::Palette) {
     let total = body.pages.len();
     let done = body.pages.iter().filter(|p| !matches!(p.state, PageState::Pending)).count();
     if done < total {
@@ -1760,13 +1776,13 @@ fn pdf_status(ui: &mut egui::Ui, body: &ivred::document::PdfBody) {
     if !languages.is_empty() {
         ui.weak(format!("OCR language: {}", languages.join(", ")));
     }
-    for (i, p) in body.pages.iter().enumerate() {
-        match &p.state {
+    for (i, page) in body.pages.iter().enumerate() {
+        match &page.state {
             PageState::Failed(e) => {
-                _ = ui.colored_label(ERROR_TEXT, format!("Page {}: could not be read ({e})", i + 1))
+                _ = ui.colored_label(p.critical, format!("Page {}: could not be read ({e})", i + 1))
             }
             PageState::Done { ocr: OcrState::Failed(e), .. } => {
-                ui.colored_label(ERROR_TEXT, format!("Page {}: {e}", i + 1));
+                ui.colored_label(p.critical, format!("Page {}: {e}", i + 1));
             }
             _ => {}
         }
@@ -1795,20 +1811,24 @@ fn upload_texture(ctx: &egui::Context, img: &Rgba) -> TextureHandle {
 impl eframe::App for IvredApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.look.update(&ctx);
         self.poll_ocr();
         self.poll_pages();
         self.poll_export();
         self.handle_input(&ctx);
 
         egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.add_space(4.0);
+            ui.add_space(space::S);
             self.toolbar(ui);
-            ui.add_space(4.0);
+            ui.add_space(space::S);
         });
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        egui::Panel::right("detected").default_size(320.0).min_size(240.0).show(ui, |ui| {
-            ui.with_layout(Layout::top_down(Align::Min), |ui| self.detected_panel(ui));
-        });
+        egui::Panel::right("detected")
+            .default_size(size::MARKS_PANEL_WIDTH)
+            .min_size(size::MARKS_PANEL_MIN_WIDTH)
+            .show(ui, |ui| {
+                ui.with_layout(Layout::top_down(Align::Min), |ui| self.detected_panel(ui));
+            });
         egui::CentralPanel::default_margins().show(ui, |ui| self.preview_area(ui));
 
         self.settings_window(&ctx);
@@ -1816,6 +1836,7 @@ impl eframe::App for IvredApp {
         self.unread_dialog(&ctx);
         self.blocked_dialog(&ctx);
         self.drop_overlay(&ctx);
+        self.look.focus_ring(&ctx);
 
         #[cfg(feature = "harness")]
         if let Some(demo) = &mut self.demo {
