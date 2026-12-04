@@ -3,7 +3,7 @@
 //!
 //! The look follows Windows 11 (Fluent): Segoe UI Variable, a 4 px spacing
 //! grid, 4 px corners on controls and 8 px on dialogs. The accent is a fixed
-//! ivred blue rather than the Windows accent colour, which could clash with
+//! IVRed blue rather than the Windows accent colour, which could clash with
 //! the box colours. High-contrast mode uses only the system colours
 //! ([`Palette::high_contrast`]).
 //!

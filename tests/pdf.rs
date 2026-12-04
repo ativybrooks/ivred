@@ -274,7 +274,7 @@ fn form_field_label_gives_context() {
 }
 
 /// On rotated pages PDFium can return a line's words in display order
-/// (reversed when the page is upside down); ivred restores the order the
+/// (reversed when the page is upside down); IVRed restores the order the
 /// text was written in, so label rules ("Password: x") still work.
 #[test]
 fn rotated_pages_keep_reading_order() {

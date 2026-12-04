@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="assets/icon.png" width="112" height="112" alt="ivred icon">
+<img src="assets/icon.png" width="112" height="112" alt="IVRed icon">
 
-# ivred
+# IVRed
 
 **Find and black out sensitive data in screenshots, PDFs and text files, offline.**
 
@@ -22,19 +22,19 @@ Nothing leaves your computer. No account, no internet, no tracking.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/hero-dark.png">
-    <img src="docs/hero-light.png" width="900" alt="A fake support ticket before and after ivred: email, phone, IBAN, card number, codice fiscale, VAT number, password and GitHub token covered by black boxes">
+    <img src="docs/hero-light.png" width="900" alt="A fake support ticket before and after IVRed: email, phone, IBAN, card number, codice fiscale, VAT number, password and GitHub token covered by black boxes">
   </picture>
   <br>
-  <sub>Fake data, redacted by ivred itself with default settings. Names are found only when you add them to My info; you can also box them by hand.</sub>
+  <sub>Fake data, redacted by IVRed itself with default settings. Names are found only when you add them to My info; you can also box them by hand.</sub>
 </p>
 
 <p align="center">
-  <img src="docs/demo.gif" width="900" alt="ivred demo: a fake support ticket is dropped on the window, text recognition finds nine items and covers them with black boxes, the GitHub token is unticked (its box becomes a yellow outline) and ticked again, then Export saves a redacted copy">
+  <img src="docs/demo.gif" width="900" alt="IVRed demo: a fake support ticket is dropped on the window, text recognition finds nine items and covers them with black boxes, the GitHub token is unticked (its box becomes a yellow outline) and ticked again, then Export saves a redacted copy">
 </p>
 
-## Why ivred
+## Why IVRed
 
-| | ivred | Online redaction sites | Boxes in Paint |
+| | IVRed | Online redaction sites | Boxes in Paint |
 |---|:---:|:---:|:---:|
 | Works offline, file never uploaded | **Yes** | No | **Yes** |
 | Removes hidden metadata (EXIF, GPS…) | **Yes** | Varies | Not guaranteed |
@@ -64,10 +64,10 @@ Nothing leaves your computer. No account, no internet, no tracking.
 3. **Review** the Detected panel, then **Export** (Ctrl+S) a redacted copy or **Copy** (Ctrl+C) it.
 
 > [!IMPORTANT]
-> OCR can miss text. ivred flags what it could not read, but always look at the image or scanned page before sharing it.
+> OCR can miss text. IVRed flags what it could not read, but always look at the image or scanned page before sharing it.
 
 <p align="center">
-  <img src="docs/screenshots/image.png" width="900" alt="The ivred window with a redacted support ticket and the Detected panel">
+  <img src="docs/screenshots/image.png" width="900" alt="The IVRed window with a redacted support ticket and the Detected panel">
 </p>
 
 ## Privacy
@@ -76,7 +76,7 @@ Nothing leaves your computer. No account, no internet, no tracking.
   telemetry and auto-update crates are banned at build time with
   [cargo-deny](deny.toml), checked in CI.
 - **Two small files besides your exports, and nothing else.** See
-  [What ivred saves](#what-ivred-saves).
+  [What IVRed saves](#what-ivred-saves).
 - **Originals are never modified.** Export always writes a new file
   (`name_redacted.ext`) and refuses to overwrite the original.
 - **Real redaction.** Boxes are burned into the pixels; images are re-encoded
@@ -86,7 +86,7 @@ Nothing leaves your computer. No account, no internet, no tracking.
   what they produced for every ticked value: the text of a text file, OCR
   of an exported or copied image (decoded from the file as written), and
   for PDFs the output's text, its file data and OCR of every page. If a
-  ticked value can still be read, nothing is saved or copied, and ivred
+  ticked value can still be read, nothing is saved or copied, and IVRed
   lists each one with its page and outlines it in red. Values are compared
   ignoring case, spacing and the characters OCR confuses (`0`/`O`,
   `1`/`l`/`I`, `5`/`S`, `rn`/`m`). The check reads several PDF pages at
@@ -102,9 +102,9 @@ Nothing leaves your computer. No account, no internet, no tracking.
   monitoring apps.
 - **Memory is wiped where we control it.** Document text, OCR results and
   pixel buffers are zeroed when a document is closed. Some copies are outside
-  ivred's control; see Limitations below.
+  IVRed's control; see Limitations below.
 
-## What ivred saves
+## What IVRed saves
 
 Only these, and nothing else: no logs, cache, temp files or "recent files"
 (the Open and Save dialogs are told not to add to Windows' recent lists).
@@ -119,7 +119,7 @@ Both files in `%APPDATA%\ivred\` are written to a temporary file next to
 them and renamed into place, so a crash never leaves half a file. Copy
 (Ctrl+C) puts the redacted image or text on the clipboard, kept out of
 clipboard history. The capture-protection switch in Settings is not saved:
-it is on every time ivred starts.
+it is on every time IVRed starts.
 
 ## Download and verify
 
@@ -127,9 +127,9 @@ Each release is one zip, `ivred-vX.Y.Z-windows-x64.zip`, with a folder
 holding:
 
 - `ivred.exe`, the app;
-- `pdfium.dll`, the PDF engine (PDFium). ivred loads it only from its own
+- `pdfium.dll`, the PDF engine (PDFium). IVRed loads it only from its own
   folder and only if its SHA-256 matches the build it was tested with;
-- `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt` and `licenses\`: ivred's licence
+- `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt` and `licenses\`: IVRed's licence
   and those of everything it contains.
 
 **Check the zip before extracting it.** Each release has a `.sha256` file
@@ -197,7 +197,7 @@ found without opening it again.
 
 Values are shown in full only in the My info window; everywhere else they
 are masked like any detection. On fake profiles (949 mentions in text files,
-images and PDFs, written as people and scanners write them) ivred redacts
+images and PDFs, written as people and scanners write them) IVRed redacts
 99.7% of them by default, and flagged none of 242 planted near
 misses (same first name, phone two digits off, …) and no value in
 the 215 synthetic test documents without My info in them.
@@ -254,7 +254,7 @@ fonts, sizes, layouts (documents, app screenshots, forms, receipts), light
 and dark themes, and degradations (blur, rotation, noise, JPEG compression,
 downscaling).
 
-- **Redacted by default**: covered by what ivred burns in without any user
+- **Redacted by default**: covered by what IVRed burns in without any user
   action.
 - **Flagged**: redacted, or shown for review (low-confidence match or unread
   area) so the user can tick it.
@@ -338,7 +338,7 @@ others; treat these numbers as a regression baseline, not a guarantee.
 <br>
 
 - **OCR can miss text.** Windows OCR sometimes skips a whole line (for example
-  runs of `1111` in a card number) or misreads characters. ivred flags areas
+  runs of `1111` in a card number) or misreads characters. IVRed flags areas
   that look like text but that no OCR pass could read; these **unread
   areas** are outlined in purple, listed in the panel, and Export/Copy ask
   before leaving them visible. **Always look at the image before sharing
@@ -348,7 +348,7 @@ others; treat these numbers as a regression baseline, not a guarantee.
 
 - **Unread-area flagging still fires on real scans.** Dotted lines,
   underlines, table borders and specks are ignored, but on the 199 FUNSD
-  scanned forms ivred still flags **4.1 areas per form** on average (it was
+  scanned forms IVRed still flags **4.1 areas per form** on average (it was
   17.6 before this filtering), and 173 of 199 forms have at least one. Most
   of what remains is text OCR really did not read: handwriting,
   struck-through words, letter-spaced headings. The filtering also costs some
@@ -383,7 +383,7 @@ others; treat these numbers as a regression baseline, not a guarantee.
   own, higher resolution was tried and dropped: at most +1 point, up to 3×
   slower. Better scan OCR is planned for v2.2. **Check scanned pages by eye.**
 - **Exported PDFs are page images; keeping the text is not available.**
-  To be sure nothing redacted survives, ivred saves each page as a picture
+  To be sure nothing redacted survives, IVRed saves each page as a picture
   in a new file (see [docs/pdf-export.md](docs/pdf-export.md)): text can no
   longer be selected, searched or read aloud, links, bookmarks and form
   fields stop working, and the file is usually **larger** for text
@@ -415,7 +415,7 @@ others; treat these numbers as a regression baseline, not a guarantee.
   the preview shows exactly what will be covered. Boxes you draw by hand and
   unread areas are kept as drawn.
 - **The output check only knows what was ticked.** It proves the ticked
-  values are gone, not that nothing else sensitive is left: a value ivred
+  values are gone, not that nothing else sensitive is left: a value IVRed
   never detected, an unread area you left visible, or a box you drew by
   hand isn't searched for. It reads the output with the same Windows OCR as
   the analysis, so text that OCR can't read at all is also beyond it.
@@ -438,20 +438,20 @@ others; treat these numbers as a regression baseline, not a guarantee.
 - **Copies in memory we cannot wipe.** The GUI library (egui) keeps its own
   copy of displayed text and the preview texture; image decoders, the
   Windows OCR engine and the clipboard make internal copies. These are freed
-  but not zeroed. Closing ivred releases all of them.
+  but not zeroed. Closing IVRed releases all of them.
 - **PDFium's memory (PDFs).** PDFs are read by PDFium (`pdfium.dll`, the
   PDF engine from Chromium), which keeps its own internal copies of an open
-  document. ivred can't wipe those; they're freed when the PDF is closed
-  and released entirely when ivred exits. Every copy ivred itself makes
+  document. IVRed can't wipe those; they're freed when the PDF is closed
+  and released entirely when IVRed exits. Every copy IVRed itself makes
   (text, rendered pages) is zeroed.
-- **PDFium updates arrive as ivred releases.** ivred loads only the exact
+- **PDFium updates arrive as IVRed releases.** IVRed loads only the exact
   `pdfium.dll` it was tested with (checked by SHA-256 before loading, from
   its own folder only), so a newer `pdfium.dll` can't be dropped in. Fixes
-  to PDFium reach you as a new ivred release. If `pdfium.dll` is missing or
+  to PDFium reach you as a new IVRed release. If `pdfium.dll` is missing or
   doesn't match, PDF support is switched off with a message; images and text
   files keep working.
 - **Windows remembers dialog folders.** The Open/Save dialogs may remember
-  the last folder used (a Windows feature outside ivred's control).
+  the last folder used (a Windows feature outside IVRed's control).
 - **Unsigned exe.** Windows SmartScreen warns on first run; see
   [Download and verify](#download-and-verify).
 - **Windows only** for now (OCR, dialogs, clipboard and capture protection use
@@ -480,7 +480,7 @@ set `IVRED_NO_PDFIUM_FETCH=1`: everything but PDFs works. You can also pass
 a file: `ivred.exe path\to\screenshot.png`.
 
 OCR uses the languages of your Windows profile. If none has OCR installed,
-ivred says so; add one under *Settings → Time & language → Language & region*
+IVRed says so; add one under *Settings → Time & language → Language & region*
 (the language pack's "Optical character recognition" feature), or with
 PowerShell as administrator:
 

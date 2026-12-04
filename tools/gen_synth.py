@@ -1,7 +1,7 @@
 """Generate synthetic test documents full of FAKE Italian/EU personal data.
 
 Every file gets a ground-truth file beside it, `<file>.truth.json`, listing
-each secret, its category (an ivred rule id) and where it is:
+each secret, its category (an IVRed rule id) and where it is:
 - text files: UTF-8 byte offsets [start, end)
 - images: pixel box [x, y, w, h] in the final image
 

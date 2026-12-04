@@ -1,6 +1,6 @@
 //! Win32 clipboard access (text and images).
 //!
-//! Everything ivred copies is marked so Windows keeps it out of clipboard
+//! Everything IVRed copies is marked so Windows keeps it out of clipboard
 //! history (Win+V), cloud clipboard sync, and clipboard monitoring apps:
 //! - "ExcludeClipboardContentFromMonitorProcessing" (presence is enough)
 //! - "CanIncludeInClipboardHistory" = 0

@@ -174,7 +174,7 @@ fn run_pass(rec: &dyn Recognizer, img: &Rgba, scale: f32, prep: Prep) -> Result<
 /// finish; one larger than the whole budget runs alone.
 pub const OCR_MEMORY_BUDGET: usize = 1 << 30;
 
-/// Estimated bytes per pixel of the image a pass reads: ivred's scaled copy,
+/// Estimated bytes per pixel of the image a pass reads: IVRed's scaled copy,
 /// the BGRA copy and the Windows bitmap (4 bytes each), plus the engine's
 /// own working memory.
 const PASS_BYTES_PER_PIXEL: f64 = 16.0;

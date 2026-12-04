@@ -49,7 +49,7 @@ fn main() -> eframe::Result {
     let shots = shots::Shots::from_args();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("ivred")
+            .with_title("IVRed")
             .with_inner_size([1200.0, 780.0])
             .with_min_inner_size([720.0, 420.0])
             .with_drag_and_drop(true)

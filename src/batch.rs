@@ -370,10 +370,10 @@ fn write_reports(out_dir: &Path, reports: &[FileReport]) -> Result<(), String> {
 
     // report.html
     let mut h = String::from(
-        "<!doctype html><meta charset=utf-8><title>ivred batch report</title>\
+        "<!doctype html><meta charset=utf-8><title>IVRed batch report</title>\
          <style>body{font:14px system-ui;margin:2em}table{border-collapse:collapse}\
          td,th{border:1px solid #ccc;padding:3px 8px;text-align:left}.err{color:#b00}</style>\
-         <h1>ivred batch report</h1>",
+         <h1>IVRed batch report</h1>",
     );
     let _ = write!(
         h,

@@ -1,5 +1,5 @@
 """Compose the README before/after hero images from fake tickets redacted by
-ivred itself.
+IVRed itself.
 
 Usage:
   python tools/make_demo.py                                   # -> test-data/hero
@@ -47,7 +47,7 @@ def compose(theme, before, after):
     label = ImageFont.truetype(str(FONTS / "segoeuib.ttf"), 28)
     x0, x1 = margin, margin + a.width + gap
     d.text((x0 + 4, 14), "Before", font=label, fill=p["muted"])
-    d.text((x1 + 4, 14), "After ivred", font=label, fill=p["label"])
+    d.text((x1 + 4, 14), "After IVRed", font=label, fill=p["label"])
     out.alpha_composite(a, (x0, top))
     out.alpha_composite(b, (x1, top))
     # Arrow between the panels.

@@ -1,4 +1,4 @@
-//! Without pdfium.dll ivred keeps working: PDF calls fail with a clear
+//! Without pdfium.dll IVRed keeps working: PDF calls fail with a clear
 //! message and images are still redacted. (Own test binary, so PDFium has
 //! never been loaded in this process.)
 

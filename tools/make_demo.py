@@ -23,7 +23,7 @@ THEMES = {
     "light": {"bg": (255, 255, 255), "bar": (36, 41, 47), "bar_text": (230, 230, 230), "side": (246, 248, 250),
               "muted": (90, 96, 104), "title": (20, 24, 28), "text": (30, 34, 38), "box": (246, 248, 250),
               "box_line": (220, 224, 228), "warn": (150, 60, 60)},
-    # Grey rather than near-black, so ivred's black boxes stay visible.
+    # Grey rather than near-black, so IVRed's black boxes stay visible.
     "dark": {"bg": (40, 44, 52), "bar": (28, 31, 37), "bar_text": (220, 223, 228), "side": (33, 37, 43),
              "muted": (150, 157, 168), "title": (236, 239, 244), "text": (220, 223, 228), "box": (33, 37, 43),
              "box_line": (62, 68, 81), "warn": (240, 120, 110)},
