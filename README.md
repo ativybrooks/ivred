@@ -570,17 +570,22 @@ with capture protection off. Release builds do not contain this check.
   images); a "My info" list (your own name, address, numbers) that is
   always redacted; every output re-read before it is saved; random-looking
   strings; every copy of a ticked value; settings saved
-- [ ] **v2.1:** user interface improvements
+- [ ] **v2.1:** visual style with light and dark themes following Windows;
+  a better empty screen with a large drop zone; a clearer Detected panel
+  (category colours, and a legend for black, yellow, orange and magenta
+  boxes); undo/redo for boxes; hold a key to see the original; tooltips and
+  a shortcuts overlay; a re-recorded demo GIF
 - [ ] **v2.2:** detection: the phone rule on receipts, better OCR of scans
   and small or blurred text
-- [ ] **Later:** PDF export that keeps the text selectable (needs its own
-  PDF content editor; see [docs/pdf-export.md](docs/pdf-export.md)); DOCX
 - [ ] **v3:** snip-and-redact hotkey; watched folder with automatic
   redaction (originals kept in an encrypted holding folder for 7 days);
-  command-line mode
-- [ ] **v4:** optional local AI detection of names and addresses (local
-  model only, off by default); faces; QR codes
+  command line and a git pre-commit hook
+- [ ] **v4:** optional local AI detection of names and addresses, through
+  a model running on your own PC (localhost only, off by default); faces
+  and QR codes
 - [ ] **v5:** audio and video; Linux and macOS
+- [ ] **Later, not yet scheduled:** PDF export that keeps the text selectable (needs its own
+  PDF content editor; see [docs/pdf-export.md](docs/pdf-export.md)); DOCX
 
 ## License
 
