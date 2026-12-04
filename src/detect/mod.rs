@@ -68,6 +68,34 @@ pub struct Registry {
     rules: Vec<Box<dyn Rule>>,
 }
 
+/// The colour groups of the Marks list: each category gets the dot of its
+/// group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    Secrets,
+    Money,
+    Identity,
+    Contact,
+}
+
+impl Group {
+    /// The group of a rule (`None` for a rule not listed here yet).
+    pub fn of(rule_id: &str) -> Option<Group> {
+        Some(match rule_id {
+            "api_keys" | "password" | "combo_list" | "entropy" => Group::Secrets,
+            "iban" | "card" | "crypto" | "partita_iva" => Group::Money,
+            "codice_fiscale" | "myinfo" => Group::Identity,
+            "email" | "phone" | "url" | "ip" => Group::Contact,
+            _ => return None,
+        })
+    }
+
+    /// Index into the palette's group colours.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
 /// Rules that only flag what no specific rule found. They run last, and a
 /// match of theirs is dropped when it overlaps any other match.
 const CATCH_ALL: [&str; 1] = ["entropy"];

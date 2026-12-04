@@ -216,3 +216,13 @@ fn my_info_added_after_opening_is_found_on_rescan() {
     let out = doc.redacted_text().unwrap();
     assert!(!out.contains("Ferraresi") && !out.contains("FERRARESI") && !out.contains("555 0192"), "{}", out.as_str());
 }
+
+/// Every rule, My info included, has a colour group in the Marks list.
+#[test]
+fn every_rule_has_a_group() {
+    use ivred::detect::Group;
+    let registry = Registry::with_my_info(&[]);
+    for rule in registry.rules() {
+        assert!(Group::of(rule.id()).is_some(), "no group for {}", rule.id());
+    }
+}
