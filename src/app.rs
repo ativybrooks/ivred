@@ -3,6 +3,9 @@
 use crate::paint;
 use crate::style::{self, Look};
 use crate::widgets::{self, Kind};
+use marks::Row;
+
+mod marks;
 use eframe::egui::{
     self, Align, Color32, CursorIcon, FontId, Key, Layout, Margin, Modifiers, Pos2, Rect, RichText, ScrollArea, Sense,
     Stroke, StrokeKind, TextFormat, TextureHandle, TextureOptions, Vec2,
@@ -140,6 +143,14 @@ pub struct IvredApp {
     page_rx: Option<mpsc::Receiver<PageMessage>>,
     /// Box to scroll into view on the next frame (after "Show").
     scroll_to: Option<PixelRect>,
+    /// Text document: byte offset to scroll into view (after "Show").
+    text_scroll_to: Option<usize>,
+    /// The selected row of the Marks list; its box is outlined on the page.
+    selected: Option<Row>,
+    /// Scroll the selected row into view on the next frame.
+    reveal_selected: bool,
+    /// PDF pages closed in the Marks list.
+    closed_pages: std::collections::HashSet<usize>,
     error: Option<String>,
     /// Confirmation of the last export/copy, shown in the status bar.
     info: Option<String>,
@@ -209,6 +220,10 @@ impl IvredApp {
             ocr_rx: None,
             page_rx: None,
             scroll_to: None,
+            text_scroll_to: None,
+            selected: None,
+            reveal_selected: false,
+            closed_pages: Default::default(),
             info: None,
             source: None,
             capture_on,
@@ -255,6 +270,14 @@ impl IvredApp {
         match setup {
             Setup::Close => self.close_doc(),
             Setup::Open(path) => self.open_path(ctx, &path),
+            Setup::Select => {
+                let doc = self.doc.as_ref();
+                let first = doc.and_then(|d| d.needing_a_look().first().copied()).unwrap_or(0);
+                self.selected = Some(Row::Item(first));
+                self.reveal_selected = true;
+                ctx.memory_mut(|m| m.request_focus(marks::list_id()));
+                self.look.show_focus();
+            }
             Setup::Confirm => {
                 self.confirm_output = Some(Output::Export);
                 self.confirm_focus = true;
@@ -281,6 +304,9 @@ impl IvredApp {
         self.blocked = None;
         self.readable_marks.clear();
         self.scroll_to = None;
+        self.text_scroll_to = None;
+        self.selected = None;
+        self.closed_pages.clear();
         self.drag_from = None;
         self.doc_gen += 1;
     }
@@ -1078,231 +1104,6 @@ impl IvredApp {
             });
     }
 
-    fn detected_panel(&mut self, ui: &mut egui::Ui) {
-        let p = self.look.palette;
-        ui.heading("Detected");
-        ui.separator();
-        let Some(doc) = &mut self.doc else {
-            ui.weak("Open a file to scan it.");
-            return;
-        };
-        let mut changed = false;
-        let mut first_item = true;
-        // "Show" on a PDF item: go to its page and scroll to its box.
-        let mut jump: Option<(usize, Option<PixelRect>)> = None;
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            if let Some(body) = doc.image() {
-                match &body.ocr {
-                    OcrState::Running => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label("Reading text (OCR)…");
-                        });
-                    }
-                    OcrState::Done { language, .. } => _ = ui.weak(format!("OCR language: {language}")),
-                    OcrState::Failed(e) => _ = ui.colored_label(p.critical, e.to_string()),
-                }
-                ui.add_space(space::XS);
-            }
-            if let Some(body) = doc.pdf() {
-                pdf_status(ui, body, &p);
-                ui.add_space(space::XS);
-            }
-            if doc.items.is_empty() && !doc.analysing() {
-                ui.label("Nothing detected.");
-            }
-
-            // Images and text: one group per rule. PDFs: one section per
-            // page, then one group per rule inside it.
-            let pages: Vec<Option<usize>> = match doc.pdf() {
-                Some(b) => (0..b.pages.len()).map(Some).collect(),
-                None => vec![None],
-            };
-            for page in pages {
-                let on_page: Vec<usize> =
-                    (0..doc.items.len()).filter(|&i| page.is_none_or(|p| doc.items[i].page == p)).collect();
-                if on_page.is_empty() {
-                    continue;
-                }
-                ui.push_id(page, |ui| {
-                    let mut body = |ui: &mut egui::Ui| {
-                        for rule in self.registry.rules() {
-                            let idx: Vec<usize> =
-                                on_page.iter().copied().filter(|&i| doc.items[i].m.rule_id == rule.id()).collect();
-                            if idx.is_empty() {
-                                continue;
-                            }
-                            let checked = idx.iter().filter(|&&i| doc.items[i].checked).count();
-                            let mut all = checked == idx.len();
-                            let id = ui.make_persistent_id(rule.id());
-                            widgets::expander(ui, id, true, rule.label(), |ui| {
-                                let mixed = checked > 0 && checked < idx.len();
-                                let label = format!("{} ({})", rule.label(), idx.len());
-                                if widgets::tri_checkbox(ui, &mut all, mixed, label).changed() {
-                                    for &i in &idx {
-                                        doc.items[i].checked = all;
-                                    }
-                                    changed = true;
-                                }
-                            })
-                            .body(ui, |ui| {
-                                    for &i in &idx {
-                                        let copy_of = doc.items[i].copy_of;
-                                        let label = match copy_of {
-                                            Some(s) => format!("copy of {}", doc.items[s].m.masked),
-                                            None => doc.items[i].m.masked.clone(),
-                                        };
-                                        let item = &mut doc.items[i];
-                                        let mut text = RichText::new(label).monospace();
-                                        if item.m.confidence == Confidence::Low {
-                                            text = text.color(p.caution);
-                                        }
-                                        ui.horizontal(|ui| {
-                                            let mut r = widgets::checkbox(ui, &mut item.checked, text);
-                                            #[cfg(feature = "harness")]
-                                            if first_item {
-                                                crate::demo::mark(ui.ctx(), crate::demo::FIRST_ITEM, r.rect);
-                                            }
-                                            first_item = false;
-                                            if !item.m.kind.is_empty() {
-                                                r = r.on_hover_text(item.m.kind);
-                                            }
-                                            if copy_of.is_some() {
-                                                r = r.on_hover_text(
-                                                    "The same value appears here too, so it is redacted here as well.                                                      Untick it to leave this copy visible.",
-                                                );
-                                            }
-                                            if item.m.confidence == Confidence::Low {
-                                                r = r.on_hover_text(
-                                                    "Low confidence: the checksum failed or there is no context. \
-                                                     Check before redacting.",
-                                                );
-                                            }
-                                            changed |= r.changed();
-                                            if page.is_some()
-                                                && ui
-                                                    .small_button("Show")
-                                                    .on_hover_text("Show it on the page")
-                                                    .clicked()
-                                            {
-                                                jump = Some((item.page, item.boxes.first().copied()));
-                                            }
-                                        });
-                                    }
-                                });
-                        }
-
-                        // Areas that look like text but no OCR pass could read.
-                        let unread: Vec<usize> =
-                            on_page.iter().copied().filter(|&i| doc.items[i].m.rule_id == UNREAD_RULE).collect();
-                        if !unread.is_empty() {
-                            ui.separator();
-                            ui.colored_label(
-                                p.caution,
-                                format!("{} area(s) look like text that OCR could not read. Check them:", unread.len()),
-                            );
-                            let checked = unread.iter().filter(|&&i| doc.items[i].checked).count();
-                            let mut all = checked == unread.len();
-                            let mixed = checked > 0 && checked < unread.len();
-                            if widgets::tri_checkbox(ui, &mut all, mixed, "Redact all unread areas").changed() {
-                                unread.iter().for_each(|&i| doc.items[i].checked = all);
-                                changed = true;
-                            }
-                            ui.indent("unread", |ui| {
-                                for &i in &unread {
-                                    let item = &mut doc.items[i];
-                                    ui.horizontal(|ui| {
-                                        changed |= widgets::checkbox(ui, &mut item.checked, item.m.masked.as_str()).changed();
-                                        if page.is_some() && ui.small_button("Show").clicked() {
-                                            jump = Some((item.page, item.boxes.first().copied()));
-                                        }
-                                    });
-                                }
-                            });
-                        }
-                    };
-                    match page {
-                        None => body(ui),
-                        Some(p) => {
-                            let id = ui.make_persistent_id("page");
-                            let name = format!("page {}", p + 1);
-                            let go = widgets::expander(ui, id, true, &name, |ui| {
-                                ui.strong(format!("Page {} ({})", p + 1, on_page.len()));
-                                ui.small_button("Go to page").clicked()
-                            })
-                            .body(ui, body);
-                            if go {
-                                jump = Some((p, None));
-                            }
-                        }
-                    }
-                });
-            }
-
-            let page_note = doc.pdf().map(|b| format!(" on page {}", b.current + 1)).unwrap_or_default();
-            if let Some(manual) = doc.manual_mut() {
-                ui.separator();
-                ui.strong(format!("Manual boxes{page_note} ({})", manual.len()));
-                let mut remove = None;
-                // A grid keeps every Remove button in one column.
-                egui::Grid::new("manual_boxes").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
-                    for (i, b) in manual.iter().enumerate() {
-                        ui.label(format!("Box {}", i + 1));
-                        ui.label(format!("{:.0}×{:.0} px", b.w, b.h));
-                        if ui.small_button("Remove").clicked() {
-                            remove = Some(i);
-                        }
-                        ui.end_row();
-                    }
-                });
-                if let Some(i) = remove {
-                    manual.remove(i);
-                }
-            }
-
-            if let Some(body) = doc.image() {
-                ui.separator();
-                ui.strong("Image metadata");
-                if body.metadata.is_empty() {
-                    ui.weak("None found.");
-                } else {
-                    ui.weak("Always stripped on export:");
-                    for m in &body.metadata {
-                        ui.label(format!("• {m}"));
-                    }
-                }
-            }
-            if doc.pdf().is_some() {
-                ui.separator();
-                ui.strong("PDF contents");
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(
-                            "Export will rebuild the PDF from page images, so document info, XMP metadata, \
-                             attachments, scripts, comments, form fields, bookmarks and earlier versions are \
-                             never copied.",
-                        )
-                        .weak(),
-                    )
-                    .wrap(),
-                );
-            }
-        });
-        if changed {
-            if let Some(doc) = self.doc.as_mut() {
-                doc.refresh_copies();
-            }
-            self.invalidate_preview();
-        }
-        if let Some((page, target)) = jump {
-            let ctx = ui.ctx().clone();
-            if self.doc.as_ref().is_some_and(|d| d.current_page() != page) {
-                self.show_page(&ctx, page);
-            }
-            self.scroll_to = target;
-        }
-    }
-
     fn build_text_preview(&self, doc: &Document, text: &str) -> LayoutJob {
         let p = self.look.palette;
         let font = FontId::monospace(size::TEXT_DOC_FONT * self.zoom);
@@ -1372,7 +1173,14 @@ impl IvredApp {
             egui::Frame::new().fill(p.paper).inner_margin(space::M).corner_radius(radius::CONTROL).show(ui, |ui| {
                 ScrollArea::both().auto_shrink(false).show(ui, |ui| {
                     // Not selectable: the preview must not become a way to copy text out.
-                    ui.add(egui::Label::new(job).selectable(false).extend());
+                    let galley = ui.fonts_mut(|f| f.layout_job(job));
+                    let shown = ui.add(egui::Label::new(galley.clone()).selectable(false).extend());
+                    if let Some(byte) = self.text_scroll_to.take() {
+                        // The preview drops CRs; blacked-out text keeps one block per char.
+                        let at = text.get(..byte).map_or(0, |t| t.chars().filter(|&c| c != '\r').count());
+                        let r = galley.pos_from_cursor(egui::text::CCursor::new(at));
+                        ui.scroll_to_rect(r.translate(shown.rect.min.to_vec2()).expand(space::XL), Some(Align::Center));
+                    }
                 });
             });
         } else {
@@ -1405,6 +1213,7 @@ impl IvredApp {
             scroll_to,
             readable_marks,
             look,
+            selected,
             ..
         } = self
         else {
@@ -1453,6 +1262,20 @@ impl IvredApp {
             }
             for b in doc.manual() {
                 paint::state_box(&painter, burn_rect(b), MarkState::Redacted, &p);
+            }
+            // The mark selected in the Marks list.
+            if let Some(Row::Item(i)) = selected
+                && let Some(item) = doc.items.get(*i).filter(|it| it.page == page)
+            {
+                for b in item.boxes.iter().map(|b| shown(item, b)) {
+                    let r = burn_rect(&b).expand(size::STATE_STROKE + space::XS);
+                    painter.rect_stroke(
+                        r,
+                        radius::CONTROL,
+                        Stroke::new(size::STATE_STROKE, p.accent),
+                        StrokeKind::Outside,
+                    );
+                }
             }
             // Where a blocked export could still read a ticked value.
             for (_, b) in readable_marks.iter().filter(|(p, _)| *p == page) {
@@ -1526,11 +1349,13 @@ impl IvredApp {
         };
         let mut go = None;
         ui.horizontal(|ui| {
-            if ui.add_enabled(current > 0, egui::Button::new("< Prev")).clicked() {
+            let prev = ui.add_enabled_ui(current > 0, |ui| widgets::icon_button(ui, icon::PREVIOUS, "Previous page"));
+            if prev.inner.clicked() {
                 go = Some(current - 1);
             }
             ui.label(format!("Page {} of {count}", current + 1));
-            if ui.add_enabled(current + 1 < count, egui::Button::new("Next >")).clicked() {
+            let next = ui.add_enabled_ui(current + 1 < count, |ui| widgets::icon_button(ui, icon::NEXT, "Next page"));
+            if next.inner.clicked() {
                 go = Some(current + 1);
             }
             if let Some((color, text)) = state {
@@ -2061,11 +1886,23 @@ impl eframe::App for IvredApp {
                 .show(ui, |ui| self.band(ui));
         }
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        egui::Panel::right("detected")
+        let p = self.look.palette;
+        egui::Panel::right("marks")
             .default_size(size::MARKS_PANEL_WIDTH)
             .min_size(size::MARKS_PANEL_MIN_WIDTH)
+            .frame(egui::Frame::new().fill(bg).inner_margin(margin(0.0, space::S)))
+            .show_separator_line(false)
             .show(ui, |ui| {
-                ui.with_layout(Layout::top_down(Align::Min), |ui| self.detected_panel(ui));
+                // The list sits on a card, like the band.
+                egui::Frame::new()
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1.0, p.stroke))
+                    .corner_radius(radius::OVERLAY)
+                    .inner_margin(Margin::same(space::L as i8))
+                    .show(ui, |ui| {
+                        ui.set_min_size(ui.available_size());
+                        ui.with_layout(Layout::top_down(Align::Min), |ui| self.marks_panel(ui));
+                    });
             });
         egui::CentralPanel::default_margins().show(ui, |ui| self.preview_area(ui));
 

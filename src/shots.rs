@@ -31,6 +31,9 @@ pub enum Setup {
     Open(PathBuf),
     /// The Export confirm step, for the document opened before.
     Confirm,
+    /// The first mark needing a look selected in the Marks list, with
+    /// keyboard focus.
+    Select,
     MyInfo,
     Settings,
 }
@@ -80,6 +83,7 @@ impl Shots {
             if let Some(f) = opt(flag) {
                 screens.push((name, Setup::Open(std::path::absolute(f).expect("valid path"))));
                 if name == "image" {
+                    screens.push(("selected", Setup::Select));
                     screens.push(("confirm", Setup::Confirm));
                 }
             }

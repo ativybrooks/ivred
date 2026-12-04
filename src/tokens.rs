@@ -450,6 +450,9 @@ pub mod size {
     pub const DIALOG_BUTTON_WIDTH: f32 = 120.0;
     /// Expander chevrons (Segoe Fluent Icons).
     pub const CHEVRON: f32 = 12.0;
+    /// Height of a Marks list row, and of the small buttons in it.
+    pub const ROW_HEIGHT: f32 = 32.0;
+    pub const ROW_BUTTON_HEIGHT: f32 = 24.0;
     /// Outline around a value the export check could still read.
     pub const ALERT_STROKE: f32 = 3.0;
     /// Outline of a box being drawn by hand.

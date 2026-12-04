@@ -1,7 +1,6 @@
 //! Windows 11 (Fluent) controls that egui doesn't draw that way itself:
-//! checkboxes and radio buttons in the accent colour, expanders with
-//! Segoe Fluent Icons chevrons, buttons with icons, and dialogs in the
-//! style of WinUI's ContentDialog.
+//! checkboxes and radio buttons in the accent colour, buttons with icons,
+//! and dialogs in the style of WinUI's ContentDialog.
 //!
 //! The checkbox and radio button keep egui's own widget for layout, input
 //! and screen readers (AccessKit), with its drawing made invisible, and
@@ -10,10 +9,9 @@
 use crate::style;
 use eframe::egui::{
     self, Align2, Atom, Atoms, Color32, CornerRadius, Frame, Id, IdSalt, Key, Margin, Modifiers, Pos2, Rect, Response,
-    RichText, Role, ScrollArea, Stroke, StrokeKind, TextStyle, Ui, Vec2, WidgetInfo, WidgetText,
-    collapsing_header::CollapsingState, epaint::CircleShape,
+    RichText, Role, ScrollArea, Stroke, StrokeKind, TextStyle, Ui, Vec2, WidgetInfo, WidgetText, epaint::CircleShape,
 };
-use ivred::tokens::{Palette, icon, radius, size, space, text};
+use ivred::tokens::{Palette, radius, size, space, text};
 
 /// A checkbox: accent fill and a check mark when ticked.
 pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<WidgetText>) -> Response {
@@ -29,25 +27,29 @@ pub fn tri_checkbox(ui: &mut Ui, checked: &mut bool, mixed: bool, text: impl Int
             ui.add(egui::Checkbox::new(checked, text).indeterminate(mixed))
         })
         .inner;
-    let rect = icon_rect(&r);
-    let on = *checked || mixed;
-    let fill = match (on, r.hovered()) {
+    paint_check(ui.painter(), icon_rect(&r), *checked, mixed, r.hovered(), &p);
+    r
+}
+
+/// Draws a Fluent checkbox in `rect` (also used by list rows, which handle
+/// their own input).
+pub fn paint_check(painter: &egui::Painter, rect: Rect, checked: bool, mixed: bool, hovered: bool, p: &Palette) {
+    let on = checked || mixed;
+    let fill = match (on, hovered) {
         (true, false) => p.accent,
         (true, true) => p.accent_hover,
         (false, false) => p.surface,
         (false, true) => p.surface_hover,
     };
     let stroke = if on { Stroke::NONE } else { Stroke::new(1.0, p.control_stroke) };
-    let painter = ui.painter();
     painter.rect(rect, CornerRadius::same(radius::CONTROL), fill, stroke, StrokeKind::Inside);
     let mark = Stroke::new(1.5, p.accent_text);
     let at = |x: f32, y: f32| rect.min + rect.size() * Vec2::new(x, y);
     if mixed {
         painter.line_segment([at(0.3, 0.5), at(0.7, 0.5)], mark);
-    } else if *checked {
+    } else if checked {
         painter.line(vec![at(0.27, 0.52), at(0.43, 0.68), at(0.74, 0.35)], mark);
     }
-    r
 }
 
 /// A radio button for `value`: an accent ring with a dot when selected.
@@ -77,54 +79,6 @@ pub fn radio_value<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, text: i
         painter.add(CircleShape { center: c, radius: radius - 0.5, fill, stroke: Stroke::new(1.0, p.control_stroke) });
     }
     r
-}
-
-/// The header row of an expandable section: a chevron (right when closed,
-/// down when open), then `header`. Call [`Expander::body`] next.
-pub fn expander<R>(
-    ui: &mut Ui,
-    id: Id,
-    default_open: bool,
-    name: &str,
-    header: impl FnOnce(&mut Ui) -> R,
-) -> Expander<R> {
-    let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
-    let open = state.is_open();
-    let row = ui.horizontal(|ui| {
-        let prev = ui.spacing().item_spacing;
-        ui.spacing_mut().item_spacing.x = 0.0;
-        let toggle = state.show_toggle_button(ui, paint_chevron);
-        let verb = if open { "Collapse" } else { "Expand" };
-        toggle.widget_info(|| WidgetInfo::selected(Role::Button, true, open, format!("{verb} {name}")));
-        ui.spacing_mut().item_spacing = prev;
-        header(ui)
-    });
-    Expander { state, row: row.response, inner: row.inner }
-}
-
-/// An expander whose header is shown; its body comes next.
-#[must_use = "show the body"]
-pub struct Expander<R> {
-    state: CollapsingState,
-    row: Response,
-    inner: R,
-}
-
-impl<R> Expander<R> {
-    /// Shows `body` indented below the header while open, and returns what
-    /// the header returned.
-    pub fn body(mut self, ui: &mut Ui, body: impl FnOnce(&mut Ui)) -> R {
-        self.state.show_body_indented(&self.row, ui, body);
-        self.inner
-    }
-}
-
-fn paint_chevron(ui: &mut Ui, openness: f32, r: &Response) {
-    let p = style::palette(ui.ctx());
-    let glyph = if openness > 0.5 { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT };
-    let color = if r.hovered() { p.text } else { p.text_secondary };
-    let font = style::icon_font(ui.ctx(), size::CHEVRON);
-    ui.painter().text(r.rect.center(), Align2::CENTER_CENTER, glyph, font, color);
 }
 
 /// Makes egui's own checkbox or radio drawing invisible (the label keeps
@@ -313,4 +267,17 @@ impl DialogUi<'_> {
 
 fn margin(left: f32, right: f32, top: f32, bottom: f32) -> Margin {
     Margin { left: left as i8, right: right as i8, top: top as i8, bottom: bottom as i8 }
+}
+
+/// A compact button for list rows (24 px high, caption text), placed in
+/// `rect` at its right edge.
+pub fn row_button(ui: &mut Ui, rect: Rect, label: &str) -> Response {
+    let p = style::palette(ui.ctx());
+    let text = RichText::new(label).text_style(TextStyle::Name(style::CAPTION.into())).color(p.button_text);
+    let b = egui::Button::new(text).min_size(Vec2::new(0.0, size::ROW_BUTTON_HEIGHT));
+    ui.scope_builder(
+        egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)),
+        |ui| ui.add(b),
+    )
+    .inner
 }
