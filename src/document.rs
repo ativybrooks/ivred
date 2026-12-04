@@ -12,6 +12,35 @@ use zeroize::Zeroizing;
 /// Pseudo rule id for areas that look like text but OCR could not read.
 pub const UNREAD_RULE: &str = "unread";
 
+/// What export does with a mark, and whether it needs a look first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkState {
+    /// Ticked: blacked out on export.
+    Redacted,
+    /// Unticked: stays readable.
+    Visible,
+    /// Unticked and low confidence: check it.
+    Check,
+    /// Looks like text no OCR pass could read: check it.
+    Unread,
+}
+
+/// How many marks are in each [`MarkState`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub redacted: usize,
+    pub visible: usize,
+    pub check: usize,
+    pub unread: usize,
+}
+
+impl Counts {
+    /// Marks that need a look before export.
+    pub fn needing_a_look(&self) -> usize {
+        self.check + self.unread
+    }
+}
+
 pub struct Item {
     pub m: Match,
     pub checked: bool,
@@ -200,6 +229,50 @@ impl Document {
             Body::Pdf(b) => b.pages.iter().any(|p| matches!(p.state, PageState::Pending)),
             Body::Text(_) => false,
         }
+    }
+
+    /// The state an item is shown in: what export will do with it, and
+    /// whether it needs a look first.
+    pub fn mark_state(item: &Item) -> MarkState {
+        if item.checked {
+            MarkState::Redacted
+        } else if item.m.rule_id == UNREAD_RULE {
+            MarkState::Unread
+        } else if item.m.confidence == Confidence::Low {
+            MarkState::Check
+        } else {
+            MarkState::Visible
+        }
+    }
+
+    /// How many marks are in each state (hand-drawn boxes, on every page,
+    /// count as blacked out).
+    pub fn counts(&self) -> Counts {
+        let mut c = Counts::default();
+        for item in &self.items {
+            match Self::mark_state(item) {
+                MarkState::Redacted => c.redacted += 1,
+                MarkState::Visible => c.visible += 1,
+                MarkState::Check => c.check += 1,
+                MarkState::Unread => c.unread += 1,
+            }
+        }
+        c.redacted += match &self.body {
+            Body::Image(b) => b.manual.len(),
+            Body::Pdf(b) => b.pages.iter().map(|p| p.manual.len()).sum(),
+            Body::Text(_) => 0,
+        };
+        c
+    }
+
+    /// The items that need a look before export ("to check" and "not
+    /// read" ones left unticked), in document order.
+    pub fn needing_a_look(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = (0..self.items.len())
+            .filter(|&i| matches!(Self::mark_state(&self.items[i]), MarkState::Check | MarkState::Unread))
+            .collect();
+        v.sort_by_key(|&i| (self.items[i].page, Self::mark_state(&self.items[i]) == MarkState::Unread));
+        v
     }
 
     pub fn set_ocr_result(
@@ -723,6 +796,20 @@ mod tests {
 
         doc.image_mut().unwrap().manual.push(PixelRect::new(1.0, 1.0, 5.0, 5.0));
         assert_eq!(doc.redaction_boxes(false).len(), 2);
+
+        // The band: the email and the hand-drawn box are blacked out, the
+        // card and the unread area need a look.
+        assert_eq!(doc.counts(), Counts { redacted: 2, visible: 0, check: 1, unread: 1 });
+        assert_eq!(doc.counts().needing_a_look(), 2);
+        let look: Vec<&str> = doc.needing_a_look().iter().map(|&i| doc.items[i].m.rule_id).collect();
+        assert_eq!(look, ["card", UNREAD_RULE]);
+        let email = doc.items.iter().position(|i| i.m.rule_id == "email").unwrap();
+        doc.items[email].checked = false;
+        assert_eq!(doc.counts(), Counts { redacted: 1, visible: 1, check: 1, unread: 1 });
+        // Ticking the card means it no longer needs a look.
+        let card = doc.items.iter().position(|i| i.m.rule_id == "card").unwrap();
+        doc.items[card].checked = true;
+        assert_eq!(doc.counts().needing_a_look(), 1);
     }
 
     /// pdf_014: OCR read "key: 3342116195:AAnVE1" and stopped; the rest of
