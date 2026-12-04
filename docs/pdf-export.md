@@ -165,3 +165,77 @@ compress better losslessly (they are mostly white), scans as JPEG, so the
 default encodes each page both ways and keeps the smaller.
 `tools/check_pdf_leaks.py` found nothing recoverable in any export, at every
 setting, with Hide length on or off.
+
+## Keep text spike (M8): no-go for v2
+
+The code is not in v2: it lives on the branch `spike/keep-text`, as
+`src/keep_text.rs` on PDFium's page-object API, reachable only from the
+test harness there (`ivred --batch <in> <out> --keep-text`, a
+`--features harness` build). How it works, per page with boxes:
+
+- annotations are merged into the page content, then removed;
+- every text object on the page is rebuilt one glyph at a time with its
+  own font and matrix, leaving out glyphs under a box (centre inside, or
+  more than 20% of the glyph covered);
+- Form XObjects that touch a box are replaced by copies of their contents
+  (PDFium can't rewrite a form's stream);
+- image pixels under a box are blanked, paths entirely under a box are
+  removed, and black rectangles are drawn on top;
+- the rest of the line after a box moves to a fixed gap after it (a
+  quarter of the line height), so the gap doesn't give away the hidden
+  width;
+- the page is regenerated, the file saved without incremental updates,
+  imported into a new document and stripped like (a).
+
+Measured with `tools/eval_keep_text.py` on 100 PDFs (195 pages): the 78
+harness PDFs that open, plus 20 new ones from `tools/gen_synth_pdf.py
+--inline` with kerned `TJ` arrays, character and word spacing, horizontal
+scaling, subset TrueType fonts, a header Form XObject on every page and
+rotated pages. 3,851 redacted values and hidden traps were searched.
+
+| Criterion | Result |
+|---|---|
+| Verifier re-scan and independent recovery (`check_pdf_leaks.py`, only the redacted values) | **pass**: 0 of 100 PDFs |
+| Remaining text still selectable | **fail**: 711 of 11,030 words clear of the boxes are lost, all on pages rotated 180° (8 PDFs) |
+| Width leak: text after a box left at its exact original position | without moving: 799 of 799 boxes; as exported: **6 of 799** (6 PDFs). Another 30 were already one gap after the box (moved by under 0.5 px) |
+| Content it reported it couldn't remove | 0 |
+| Pixels changed more than 4 px from any box | 19 pages, 3 to 224 px each: anti-aliasing from redrawing glyphs one at a time. The crops look identical and no content is lost. 22 more pages lost only the note-annotation icon, which every export removes |
+
+It doesn't meet the agreed bar, so it waits for a later version.
+
+**Failing cases.**
+
+- Selectable text, rotated 180°: `pdf_011`, `pdf_018`, `pdf_051`,
+  `inline_009`, `inline_010`, `inline_011`, `inline_014`, `inline_018`.
+  The page looks right, but text extraction returns the rebuilt glyphs in
+  reverse order ("aticilpse" for "esplicita"), so search and copy fail.
+  Inserting the glyphs in reverse order made no difference. Separate
+  one-glyph objects don't give PDFium the reading order a single text
+  object gives.
+- Width leak, as exported: one box each in `inline_002`, `inline_005`,
+  `inline_007`, `inline_009`, `inline_015`, `inline_016`. All but
+  `inline_016` have rotated pages or a Form XObject. Not diagnosed further.
+
+**Found and fixed during the spike** (each would have leaked or broken
+pages):
+
+- PDFium's `FPDFPage_GenerateContent` drops character spacing (`Tc`) from
+  text objects it didn't change. Hence every text object on an edited
+  page is rebuilt, and untouched pages are never regenerated.
+- `FPDFFormObj_RemoveObject` doesn't rewrite the form's stream: the
+  removed text stayed in the file and was still drawn. Hence forms are
+  replaced by copies of their contents.
+- A new PDFium document gets an `/Info` dictionary (creation date,
+  producer), which is now blanked.
+- The verifier matched a short URL inside an embedded font program's
+  binary data. Font programs are now skipped (fixed for every export).
+
+**What a later version needs.** A content-stream editor of our own: parse
+each content stream and form, delete the operands under a box inside the
+original `TJ`/`Tj` (keeping the text objects, their state and reading
+order), and replace the deleted width with a fixed kerning gap. It would
+write the forms it changes too. That means either a PDF object library
+(lopdf or similar, a big dependency to approve first) or a minimal
+parser/writer for content streams and xref tables. The harness checks,
+the `--inline` generator and `tools/eval_keep_text.py` on `spike/keep-text`
+are ready to measure it.
