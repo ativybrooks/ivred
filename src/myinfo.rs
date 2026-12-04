@@ -55,6 +55,98 @@ impl Entry {
     }
 }
 
+impl Entry {
+    /// The entry as saved: label and value without surrounding spaces or
+    /// line breaks.
+    pub fn trimmed(&self) -> Self {
+        Self::new(self.label.trim(), self.value.trim())
+    }
+}
+
+/// Characters that separate several values typed or pasted into one row.
+const SEPARATORS: [char; 5] = ['\n', '\r', '\t', ';', ','];
+
+/// The separate values in `text` when it looks like several (one per line,
+/// or separated by `;`, `,` or tabs), each trimmed; empty when it is one.
+///
+/// Each entry is matched as a whole, so "Mario Rossi, mario@example.com"
+/// in one entry only matches where that whole string appears. The editor
+/// offers to split such text into one entry per value.
+pub fn split_values(text: &str) -> Vec<Zeroizing<String>> {
+    let parts: Vec<Zeroizing<String>> = text
+        .split(SEPARATORS)
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| Zeroizing::new(p.to_string()))
+        .collect();
+    if parts.len() > 1 { parts } else { Vec::new() }
+}
+
+/// Replaces entry `row` with one entry per value in `parts` (the first keeps
+/// the row's label, the others get none), in order, where the row was.
+pub fn split_entry(entries: &mut Vec<Entry>, row: usize, parts: &[Zeroizing<String>]) {
+    let Some(first) = entries.get(row) else { return };
+    let label = first.label.clone();
+    let new: Vec<Entry> =
+        parts.iter().enumerate().map(|(i, p)| Entry::new(if i == 0 { &label } else { "" }, p)).collect();
+    entries.splice(row..=row, new);
+}
+
+/// Text with several lines pasted into a value: the single-line field
+/// joined the lines with spaces (`\r` and `\n` each became one), which
+/// would make them one value. `pasted` is the clipboard text as it was.
+/// Returns the value with the pasted part written as `a; b; c` instead, so
+/// the editor offers to split it ([`split_values`]); text typed around it
+/// is kept, separated the same way. `None` when the paste was one line or
+/// can't be found in the value (cut short by the length limit).
+pub fn mark_pasted_lines(value: &str, pasted: &str) -> Option<Zeroizing<String>> {
+    let parts = split_values(pasted);
+    if parts.is_empty() || !pasted.contains(['\n', '\r']) {
+        return None;
+    }
+    let joined = pasted.replace(['\r', '\n'], " ");
+    let at = value.find(&joined)?;
+    let (before, after) = (value[..at].trim(), value[at + joined.len()..].trim());
+    let mut out: Vec<&str> = Vec::new();
+    if !before.is_empty() {
+        out.push(before);
+    }
+    out.extend(parts.iter().map(|p| p.as_str()));
+    if !after.is_empty() {
+        out.push(after);
+    }
+    Some(Zeroizing::new(out.join("; ")))
+}
+
+/// Up to `max` examples of text the value matches, for the editor's hint:
+/// the value itself, in capitals, reversed (two words) and the other phone
+/// forms. Typo-tolerant matches are not listed (see [`typos_allowed`]).
+pub fn match_examples(value: &str, max: usize) -> Vec<Zeroizing<String>> {
+    let value = value.trim();
+    if Pattern::new(value).is_none() {
+        return Vec::new();
+    }
+    let mut out: Vec<Zeroizing<String>> = Vec::new();
+    let mut push = |s: String| {
+        if !out.iter().any(|o| **o == s) {
+            out.push(Zeroizing::new(s));
+        }
+    };
+    let forms = forms(value);
+    push(forms[0].to_string());
+    if value.chars().any(char::is_lowercase) {
+        push(value.to_uppercase());
+    }
+    for f in &forms[1..] {
+        push(f.to_string());
+        if f.chars().any(char::is_lowercase) {
+            push(f.to_uppercase());
+        }
+    }
+    out.truncate(max);
+    out
+}
+
 /// Edits allowed when matching a value of `len` folded characters: none
 /// below 5, one up to 9, two from 10.
 pub fn typos_allowed(len: usize) -> u32 {
@@ -121,6 +213,12 @@ pub const COPY_SUBSTRING_LEN: usize = crate::verify::MIN_SUBSTRING_LEN;
 
 /// The patterns one value is searched as.
 fn patterns(value: &str) -> Vec<Pattern> {
+    forms(value.trim()).iter().filter_map(|f| Pattern::new(f)).collect()
+}
+
+/// The forms one value is searched in: itself, reversed (two words) and,
+/// for a phone with a country code, without it and with the other prefix.
+fn forms(value: &str) -> Vec<Zeroizing<String>> {
     let mut forms = vec![Zeroizing::new(value.to_string())];
     let words: Vec<&str> = value.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()).collect();
     if let [a, b] = words[..]
@@ -142,7 +240,7 @@ fn patterns(value: &str) -> Vec<Pattern> {
         let other = if first.starts_with('+') { format!("00{code}") } else { format!("+{code}") };
         forms.push(Zeroizing::new(format!("{other} {}", rest.join(" "))));
     }
-    forms.iter().filter_map(|f| Pattern::new(f)).collect()
+    forms
 }
 
 /// The saved details as a detection rule.
@@ -306,6 +404,95 @@ mod tests {
 
     fn found<'a>(r: &MyInfo, text: &'a str) -> Vec<&'a str> {
         r.find(text, Source::Text).into_iter().map(|f| &text[f.range]).collect()
+    }
+
+    const DOC: &str = "Conduttrice: Giulia Ferraresi, Via dei Tigli 14\n\
+                       Email: giulia.ferraresi@example.com  Tel: +39 347 555 0192\n";
+
+    /// The cause of the missed values: several values in one entry are one
+    /// value, found only where the whole string appears.
+    #[test]
+    fn several_values_in_one_entry_match_only_together() {
+        let one = rule(&["Giulia Ferraresi Via dei Tigli 14 giulia.ferraresi@example.com +39 347 555 0192"]);
+        assert!(found(&one, DOC).is_empty());
+        let commas = rule(&["Giulia Ferraresi, Via dei Tigli 14, giulia.ferraresi@example.com, +39 347 555 0192"]);
+        assert!(found(&commas, DOC).is_empty());
+        let split = rule(&["Giulia Ferraresi", "Via dei Tigli 14", "giulia.ferraresi@example.com", "+39 347 555 0192"]);
+        assert_eq!(
+            found(&split, DOC),
+            ["Giulia Ferraresi", "Via dei Tigli 14", "giulia.ferraresi@example.com", "+39 347 555 0192"]
+        );
+    }
+
+    #[test]
+    fn surrounding_spaces_and_line_breaks_are_ignored() {
+        let r = rule(&["  Giulia Ferraresi \n", "\tgiulia.ferraresi@example.com\r\n", "+39 347 555 0192   "]);
+        assert_eq!(found(&r, DOC), ["Giulia Ferraresi", "giulia.ferraresi@example.com", "+39 347 555 0192"]);
+        let e = Entry::new(" Email \n", " giulia.ferraresi@example.com \r\n").trimmed();
+        assert_eq!((e.label.as_str(), e.value.as_str()), ("Email", "giulia.ferraresi@example.com"));
+    }
+
+    fn values(entries: &[Entry]) -> Vec<(&str, &str)> {
+        entries.iter().map(|e| (e.label.as_str(), e.value.as_str())).collect()
+    }
+
+    #[test]
+    fn several_values_are_split_into_entries() {
+        assert!(split_values("Giulia Ferraresi").is_empty());
+        assert!(split_values("  Giulia Ferraresi \n").is_empty());
+        let parts = split_values("Giulia Ferraresi\r\nVia dei Tigli 14\n\n giulia@example.com ; +39 347 555 0192,x1");
+        let parts: Vec<&str> = parts.iter().map(|p| p.as_str()).collect();
+        assert_eq!(parts, ["Giulia Ferraresi", "Via dei Tigli 14", "giulia@example.com", "+39 347 555 0192", "x1"]);
+
+        let mut entries = vec![Entry::new("Before", "a1b2c3"), Entry::new("Me", "x, y z"), Entry::new("After", "zzz")];
+        split_entry(&mut entries, 1, &split_values("Giulia Ferraresi, giulia@example.com"));
+        assert_eq!(
+            values(&entries),
+            [("Before", "a1b2c3"), ("Me", "Giulia Ferraresi"), ("", "giulia@example.com"), ("After", "zzz")]
+        );
+    }
+
+    /// A single-line field turns a pasted "a\r\nb" into "a  b"; the paste is
+    /// written back as "a; b" so the editor offers to split it.
+    #[test]
+    fn pasted_lines_are_marked_for_splitting() {
+        let pasted = "Giulia Ferraresi\r\nVia dei Tigli 14\r\ngiulia.ferraresi@example.com\n";
+        let joined = pasted.replace(['\r', '\n'], " ");
+        let v = mark_pasted_lines(&joined, pasted).unwrap();
+        assert_eq!(v.as_str(), "Giulia Ferraresi; Via dei Tigli 14; giulia.ferraresi@example.com");
+        let mut entries = vec![Entry::new("Me", &v), Entry::new("After", "zzz")];
+        split_entry(&mut entries, 0, &split_values(&v));
+        assert_eq!(
+            values(&entries),
+            [
+                ("Me", "Giulia Ferraresi"),
+                ("", "Via dei Tigli 14"),
+                ("", "giulia.ferraresi@example.com"),
+                ("After", "zzz")
+            ]
+        );
+        // Pasted after text already typed in the row: that text stays.
+        let v = mark_pasted_lines(&format!("+39 347 555 0192 {joined}"), pasted).unwrap();
+        assert_eq!(v.as_str(), "+39 347 555 0192; Giulia Ferraresi; Via dei Tigli 14; giulia.ferraresi@example.com");
+        // One line, or a paste the field cut short: left as it is.
+        assert!(mark_pasted_lines("Giulia Ferraresi ", "Giulia Ferraresi\n").is_none());
+        assert!(mark_pasted_lines("Giulia Ferraresi Via", pasted).is_none());
+    }
+
+    #[test]
+    fn match_examples_show_the_forms_searched() {
+        let ex = |v: &str| match_examples(v, 4).iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            ex("Giulia Ferraresi "),
+            ["Giulia Ferraresi", "GIULIA FERRARESI", "Ferraresi Giulia", "FERRARESI GIULIA"]
+        );
+        assert_eq!(ex("+39 347 555 0192"), ["+39 347 555 0192", "347 555 0192", "0039 347 555 0192"]);
+        assert!(ex("ab").is_empty() && ex("   ").is_empty());
+        // Every example is found by the rule itself.
+        let r = rule(&["Giulia Ferraresi", "+39 347 555 0192"]);
+        for e in ex("Giulia Ferraresi").iter().chain(&ex("+39 347 555 0192")) {
+            assert_eq!(found(&r, &format!("x {e} y")), [e.as_str()], "{e}");
+        }
     }
 
     #[test]

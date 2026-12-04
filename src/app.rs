@@ -119,6 +119,9 @@ pub struct IvredApp {
     /// then, except "Delete everything".
     my_info_error: Option<String>,
     confirm_delete_my_info: bool,
+    /// Rows whose value looks like several values but the user said to keep
+    /// it as one (by value, so deleting rows doesn't move the choice).
+    my_info_keep_whole: Vec<zeroize::Zeroizing<String>>,
     /// Extra pixels around every image box so no letter edge shows.
     padding: f32,
     /// Widen boxes so their width doesn't reveal the hidden text's length.
@@ -195,6 +198,7 @@ impl IvredApp {
             my_info_draft: None,
             my_info_error,
             confirm_delete_my_info: false,
+            my_info_keep_whole: Vec::new(),
             export_job: None,
             blocked: None,
             readable_marks: Vec::new(),
@@ -1415,35 +1419,43 @@ impl IvredApp {
 
     fn toggle_my_info(&mut self) {
         self.confirm_delete_my_info = false;
+        self.my_info_keep_whole.clear();
         self.my_info_draft = match self.my_info_draft.take() {
             Some(_) => None,
             None => Some(self.my_info.clone()),
         };
     }
 
-    /// Rebuilds detection with the saved My info and re-runs it.
-    fn apply_my_info(&mut self) {
+    /// Rebuilds detection with the saved My info and re-runs it on the open
+    /// document, so new entries are found without opening it again. Returns
+    /// how many My info items the document now has (`None`: no document).
+    fn apply_my_info(&mut self) -> Option<usize> {
         self.registry = Registry::with_my_info(&self.my_info);
         self.enabled.entry(myinfo::RULE_ID).or_insert(true);
-        if let Some(mut doc) = self.doc.take() {
-            doc.rescan(&self.registry, self.is_enabled());
-            self.doc = Some(doc);
-            self.invalidate_preview();
-        }
+        let mut doc = self.doc.take()?;
+        doc.rescan(&self.registry, self.is_enabled());
+        let found = doc.items.iter().filter(|i| i.m.rule_id == myinfo::RULE_ID).count();
+        self.doc = Some(doc);
+        self.invalidate_preview();
+        Some(found)
     }
 
     fn save_my_info(&mut self, entries: Vec<Entry>) {
-        let entries: Vec<Entry> = entries.into_iter().filter(|e| !e.value.trim().is_empty()).collect();
+        let entries: Vec<Entry> = entries.iter().map(Entry::trimmed).filter(|e| !e.value.is_empty()).collect();
         let Some(dir) = self.store_dir.clone() else {
             self.error = Some("My info can't be saved: Windows didn't say where the AppData folder is.".into());
             return;
         };
         match store::save_my_info(&dir, &entries) {
             Ok(()) => {
-                self.info = Some(format!("My info saved ({} entries).", entries.len()));
+                let saved = format!("My info saved ({} {}).", entries.len(), plural(entries.len(), "entry", "entries"));
                 self.my_info = entries;
                 self.my_info_draft = None;
-                self.apply_my_info();
+                self.my_info_keep_whole.clear();
+                self.info = Some(match self.apply_my_info() {
+                    Some(n) => format!("{saved} Searched the open document again: {n} found."),
+                    None => saved,
+                });
             }
             Err(e) => self.error = Some(e),
         }
@@ -1470,6 +1482,7 @@ impl IvredApp {
         let mut open = true;
         let (mut save, mut cancel, mut delete_all) = (false, false, false);
         let mut remove = None;
+        let (mut split, mut keep_whole) = (None, None);
         egui::Window::new("My info").open(&mut open).resizable(true).collapsible(false).default_width(560.0).show(
             ctx,
             |ui| {
@@ -1499,34 +1512,94 @@ impl IvredApp {
                     ui.colored_label(ERROR_TEXT, e);
                     ui.label("Delete everything to start a new list.");
                 } else {
+                    // Text pasted this frame: a single-line field joins its
+                    // lines with spaces, so keep it to split by line.
+                    let pasted: Option<zeroize::Zeroizing<String>> = ui.input(|i| {
+                        i.events.iter().find_map(|e| match e {
+                            egui::Event::Paste(t) => Some(zeroize::Zeroizing::new(t.clone())),
+                            _ => None,
+                        })
+                    });
                     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                        egui::Grid::new("my_info_grid").num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
-                            for (i, e) in draft.iter_mut().enumerate() {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut *e.label)
-                                        .hint_text("Label, e.g. Phone")
-                                        .char_limit(myinfo::MAX_LABEL_LEN)
-                                        .desired_width(140.0),
-                                );
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut *e.value)
-                                        .hint_text("Value")
-                                        .char_limit(myinfo::MAX_VALUE_LEN)
-                                        .desired_width(280.0),
-                                );
+                        for (i, e) in draft.iter_mut().enumerate() {
+                            ui.push_id(i, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut *e.label)
+                                            .hint_text("Label (optional)")
+                                            .char_limit(myinfo::MAX_LABEL_LEN)
+                                            .desired_width(130.0),
+                                    );
+                                    let value = ui.add(
+                                        egui::TextEdit::singleline(&mut *e.value)
+                                            .hint_text("One value, e.g. Mario Rossi")
+                                            .char_limit(myinfo::MAX_VALUE_LEN)
+                                            .desired_width(290.0),
+                                    );
+                                    if value.changed()
+                                        && let Some(p) = &pasted
+                                        && let Some(v) = myinfo::mark_pasted_lines(&e.value, p)
+                                    {
+                                        e.value = v;
+                                    }
+                                    if ui.button("Delete").on_hover_text("Remove this entry").clicked() {
+                                        remove = Some(i);
+                                    }
+                                });
                                 match e.problem() {
-                                    Some(p) if !e.value.is_empty() => ui.colored_label(LOW_TEXT, p),
-                                    _ => ui.label(""),
-                                };
-                                if ui.button("Delete").clicked() {
-                                    remove = Some(i);
+                                    Some(p) if !e.value.is_empty() => {
+                                        ui.colored_label(LOW_TEXT, format!("Not searched: this value is {p}."));
+                                    }
+                                    Some(_) => {}
+                                    None => {
+                                        let parts = myinfo::split_values(&e.value);
+                                        let kept = self.my_info_keep_whole.iter().any(|k| **k == *e.value);
+                                        if !parts.is_empty() && !kept {
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.colored_label(
+                                                    LOW_TEXT,
+                                                    format!(
+                                                        "This looks like {} values. Each entry is matched as a whole, \
+                                                         so put one value per entry.",
+                                                        parts.len()
+                                                    ),
+                                                );
+                                                if ui.button(format!("Split into {} entries", parts.len())).clicked() {
+                                                    split = Some(i);
+                                                }
+                                                if ui.button("Keep as one").clicked() {
+                                                    keep_whole = Some(i);
+                                                }
+                                            });
+                                        } else {
+                                            let examples = myinfo::match_examples(&e.value, 4);
+                                            let shown: Vec<&str> = examples.iter().map(|x| x.as_str()).collect();
+                                            let typos = myinfo::typos_allowed(
+                                                ivred::fold::normalize(e.value.trim()).0.chars().count(),
+                                            );
+                                            // Digits are never treated as typos.
+                                            let more = match typos {
+                                                _ if !e.value.chars().any(char::is_alphabetic) => String::new(),
+                                                0 => String::new(),
+                                                n => format!(
+                                                    " (also with up to {n} {})",
+                                                    plural(n as usize, "typo", "typos")
+                                                ),
+                                            };
+                                            ui.label(
+                                                RichText::new(format!("Matches: {}…{more}", shown.join(", ")))
+                                                    .weak()
+                                                    .small(),
+                                            );
+                                        }
+                                    }
                                 }
-                                ui.end_row();
-                            }
-                        });
+                                ui.add_space(4.0);
+                            });
+                        }
                     });
                     let room = draft.len() < myinfo::MAX_ENTRIES;
-                    if ui.add_enabled(room, egui::Button::new("Add entry")).clicked() {
+                    if ui.add_enabled(room, egui::Button::new("+ Add entry")).clicked() {
                         draft.push(Entry::default());
                     }
                 }
@@ -1548,7 +1621,12 @@ impl IvredApp {
                 });
             },
         );
-        if let Some(i) = remove {
+        if let Some(i) = split {
+            let parts = myinfo::split_values(&draft[i].value);
+            myinfo::split_entry(&mut draft, i, &parts);
+        } else if let Some(i) = keep_whole {
+            self.my_info_keep_whole.push(draft[i].value.clone());
+        } else if let Some(i) = remove {
             draft.remove(i);
         }
         if delete_all {
@@ -1757,4 +1835,9 @@ impl eframe::App for IvredApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.close_doc();
     }
+}
+
+/// `one` for 1, `many` otherwise ("1 entry", "3 entries").
+fn plural(n: usize, one: &'static str, many: &'static str) -> &'static str {
+    if n == 1 { one } else { many }
 }

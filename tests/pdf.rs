@@ -678,3 +678,30 @@ fn low_confidence_items_start_unticked_in_a_pdf() {
     let ticked: Vec<_> = doc.items.iter().filter(|i| i.checked).map(|i| i.m.rule_id).collect();
     assert!(!ticked.contains(&"entropy") && !ticked.contains(&"card"), "{all:#?}");
 }
+
+/// Same for a PDF: My info saved after the PDF was read is found on the
+/// pages already analysed, with boxes.
+#[test]
+fn my_info_added_after_opening_a_pdf_is_found_on_rescan() {
+    use ivred::myinfo::{Entry, RULE_ID};
+    init();
+    let bytes = build_pdf(&[
+        Page { width: 595.0, height: 842.0, rotate: 0, lines: &[(72.0, 700.0, "Conduttrice: Giulia Ferraresi")] },
+        Page { width: 595.0, height: 842.0, rotate: 0, lines: &[(72.0, 500.0, "Email: giulia.ferraresi@example.com")] },
+    ]);
+    let scans = all_scans(&bytes);
+    let mut doc = Document::from_pdf("a.pdf".into(), zeroize::Zeroizing::new(bytes.clone()), scans.len());
+    for (i, s) in scans.into_iter().enumerate() {
+        let none = OcrPage { language: String::new(), lines: Vec::new(), passes: Vec::new(), unread: Vec::new() };
+        doc.set_page_scan(i, Ok((s, Ok(none))), &Registry::with_my_info(&[]), |_| true);
+    }
+    assert!(doc.items.iter().all(|i| i.m.rule_id != RULE_ID));
+    let entries = [Entry::new("", "Giulia Ferraresi"), Entry::new("", "giulia.ferraresi@example.com")];
+    doc.rescan(&Registry::with_my_info(&entries), |_| true);
+    let mine: Vec<_> = doc.items.iter().filter(|i| i.m.rule_id == RULE_ID).collect();
+    assert_eq!(mine.len(), 2);
+    assert!(mine.iter().all(|i| i.checked && i.boxes.len() == 1));
+    assert_eq!((mine[0].page, mine[1].page), (0, 1));
+    assert_eq!(doc.redaction_boxes_on(0, false).len(), 1);
+    assert_eq!(doc.redaction_boxes_on(1, false).len(), 1);
+}

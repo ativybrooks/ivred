@@ -178,7 +178,13 @@ secret, only masked previews such as `IT60***456`.
 
 <a id="my-info"></a>**My info.** Add your own details (name, address,
 usernames, phone, email, document numbers, anything) under **My info** and
-they are always found and redacted, in text files, PDF text and OCR text:
+they are always found and redacted, in text files, PDF text and OCR text.
+Put **one value per entry** (one for the name, one for the email, one for
+the phone): each entry is matched as a whole. If you paste several lines,
+or type values separated by commas or semicolons, the editor offers to
+split them into separate entries, and under each entry it shows examples
+of what it matches. Saving re-scans the open document, so new entries are
+found without opening it again.
 
 - case, accents, spacing and punctuation don't matter, nor do the characters
   OCR confuses (`0`/`O`, `1`/`l`/`I`, `5`/`S`, `rn`/`m`);

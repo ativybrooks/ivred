@@ -187,3 +187,32 @@ fn low_confidence_items_start_unticked_in_a_text_file() {
     }
     assert!(doc.items.iter().all(|i| i.copy_of.is_none()), "{all:#?}");
 }
+
+/// My info saved while a document is open: re-running detection on it (what
+/// the app does after Save) finds the new values without reopening it.
+#[test]
+fn my_info_added_after_opening_is_found_on_rescan() {
+    use ivred::document::Document;
+    use ivred::myinfo::{Entry, RULE_ID};
+    let text = "Conduttrice: Giulia Ferraresi\nEmail: giulia.ferraresi@example.com  Tel: +39 347 555 0192\n\
+                Variante: FERRARESI GIULIA, 0039 347 555 0192\n";
+    let mut doc =
+        Document::from_text("a.txt".into(), zeroize::Zeroizing::new(text.into()), &Registry::with_my_info(&[]), |_| {
+            true
+        });
+    let mine = |d: &Document| -> Vec<String> {
+        d.items.iter().filter(|i| i.m.rule_id == RULE_ID).map(|i| d.matched_str(i).to_string()).collect()
+    };
+    assert!(mine(&doc).is_empty());
+    // Typed with stray spaces and a line break, as the old editor allowed.
+    let entries = [Entry::new("Name", " Giulia Ferraresi \n"), Entry::new("Phone", "+39 347 555 0192  ")];
+    doc.rescan(&Registry::with_my_info(&entries), |_| true);
+    // The name is also found in the email address (punctuation is ignored).
+    assert_eq!(
+        mine(&doc),
+        ["Giulia Ferraresi", "giulia.ferraresi", "+39 347 555 0192", "FERRARESI GIULIA", "0039 347 555 0192"]
+    );
+    assert!(doc.items.iter().filter(|i| i.m.rule_id == RULE_ID).all(|i| i.checked));
+    let out = doc.redacted_text().unwrap();
+    assert!(!out.contains("Ferraresi") && !out.contains("FERRARESI") && !out.contains("555 0192"), "{}", out.as_str());
+}
