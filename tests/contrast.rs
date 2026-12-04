@@ -49,5 +49,9 @@ fn contrast_matches_known_values() {
 fn accent_is_the_fixed_ivred_blue() {
     assert_eq!(Palette::LIGHT.accent, Color32::from_rgb(0x0F, 0x5C, 0xB5));
     assert_eq!(Palette::DARK.accent, Color32::from_rgb(0x7D, 0xB5, 0xF5));
+    // Checkboxes, selection and the focus ring all use it.
+    for p in [Palette::LIGHT, Palette::DARK] {
+        assert_eq!(p.focus_outer, p.accent);
+    }
     use eframe::egui::Color32;
 }

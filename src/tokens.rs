@@ -126,7 +126,7 @@ pub struct Palette {
     /// Neutral buttons.
     pub button: Color32,
     pub button_text: Color32,
-    /// Keyboard focus: two rings, outer then inner.
+    /// Keyboard focus: two rings, outer (the accent) then inner.
     pub focus_outer: Color32,
     pub focus_inner: Color32,
     /// Fill of the selected list row (with an accent bar beside it).
@@ -139,6 +139,8 @@ pub struct Palette {
     /// Errors.
     pub critical: Color32,
     pub critical_bg: Color32,
+    /// Text on a `critical` fill (the confirm button of a destructive action).
+    pub critical_text: Color32,
     pub success: Color32,
     /// Box states as drawn on the document. Every outline gets a 1 px
     /// `state_halo` edge outside it, so it shows on any page colour.
@@ -189,7 +191,7 @@ impl Palette {
         accent_hover: hex(0x1F6AC2),
         button: hex(0xFFFFFF),
         button_text: hex(0x1A1A1A),
-        focus_outer: hex(0x000000),
+        focus_outer: hex(0x0F5CB5),
         focus_inner: hex(0xFFFFFF),
         selection: hex(0xEBEBEB),
         smoke: Color32::from_black_alpha(102),
@@ -197,6 +199,7 @@ impl Palette {
         caution_bg: hex(0xFFF4CE),
         critical: hex(0xC42B1C),
         critical_bg: hex(0xFDE7E9),
+        critical_text: hex(0xFFFFFF),
         success: hex(0x0F7B0F),
         state_visible: hex(0xE8B800),
         state_check: hex(0xF07800),
@@ -233,7 +236,7 @@ impl Palette {
         accent_hover: hex(0x92C2F7),
         button: hex(0x2D2D2D),
         button_text: hex(0xFFFFFF),
-        focus_outer: hex(0xFFFFFF),
+        focus_outer: hex(0x7DB5F5),
         focus_inner: hex(0x000000),
         selection: hex(0x383838),
         smoke: Color32::from_black_alpha(140),
@@ -241,6 +244,7 @@ impl Palette {
         caution_bg: hex(0x433519),
         critical: hex(0xFF99A4),
         critical_bg: hex(0x442726),
+        critical_text: hex(0x000000),
         success: hex(0x6CCB5F),
         state_visible: hex(0xE8B800),
         state_check: hex(0xF07800),
@@ -288,6 +292,7 @@ impl Palette {
             caution_bg: s.window,
             critical: s.hotlight,
             critical_bg: s.window,
+            critical_text: s.window,
             success: s.window_text,
             state_visible: s.highlight,
             state_check: s.highlight,
@@ -323,6 +328,9 @@ impl Palette {
             ("button text on button", self.button_text, self.button),
             ("caution on its background", self.caution, self.caution_bg),
             ("critical on its background", self.critical, self.critical_bg),
+            ("critical text on critical", self.critical_text, self.critical),
+            ("critical on surface", self.critical, self.surface),
+            ("caution on surface", self.caution, self.surface),
             ("success on bg", self.success, self.bg),
             ("paper text on paper", self.paper_text, self.paper),
         ];
@@ -434,8 +442,14 @@ pub mod size {
     /// Selected-row accent bar.
     pub const SELECTION_BAR: (f32, f32) = (3.0, 16.0);
     pub const DIALOG_WIDTH: f32 = 540.0;
-    /// Title bar and margins of a dialog window, around its content.
-    pub const DIALOG_CHROME: f32 = 112.0;
+    /// Space a dialog keeps from the window edges.
+    pub const DIALOG_MARGIN: f32 = 32.0;
+    /// Dialog footer: the button row with its padding.
+    pub const DIALOG_FOOTER_HEIGHT: f32 = 80.0;
+    /// Least width of a dialog button.
+    pub const DIALOG_BUTTON_WIDTH: f32 = 120.0;
+    /// Expander chevrons (Segoe Fluent Icons).
+    pub const CHEVRON: f32 = 12.0;
     /// Outline around a value the export check could still read.
     pub const ALERT_STROKE: f32 = 3.0;
     /// Outline of a box being drawn by hand.
@@ -443,10 +457,31 @@ pub mod size {
     /// Tallest list inside a dialog before it scrolls.
     pub const DIALOG_LIST_HEIGHT: f32 = 260.0;
     /// My info editor: window, list height, label and value fields.
-    pub const MY_INFO_WIDTH: f32 = 560.0;
+    pub const MY_INFO_WIDTH: f32 = 600.0;
     pub const MY_INFO_LIST_HEIGHT: f32 = 360.0;
     pub const MY_INFO_LABEL_WIDTH: f32 = 130.0;
     pub const MY_INFO_VALUE_WIDTH: f32 = 290.0;
     /// Text documents: monospace size at 100% zoom.
     pub const TEXT_DOC_FONT: f32 = 14.0;
+}
+
+/// Segoe Fluent Icons glyphs (the same code points in Segoe MDL2 Assets).
+pub mod icon {
+    pub const OPEN: char = '\u{E8E5}';
+    pub const PASTE: char = '\u{E77F}';
+    pub const COPY: char = '\u{E8C8}';
+    pub const EXPORT: char = '\u{EDE1}';
+    pub const ZOOM_OUT: char = '\u{E71F}';
+    pub const ZOOM_IN: char = '\u{E8A3}';
+    pub const FIT: char = '\u{E9A6}';
+    pub const MY_INFO: char = '\u{E77B}';
+    pub const SETTINGS: char = '\u{E713}';
+    pub const WARNING: char = '\u{E7BA}';
+    pub const ERROR: char = '\u{E783}';
+    pub const CHEVRON_RIGHT: char = '\u{E76C}';
+    pub const CHEVRON_DOWN: char = '\u{E70D}';
+    pub const PREVIOUS: char = '\u{E76B}';
+    pub const NEXT: char = '\u{E76C}';
+    pub const ADD: char = '\u{E710}';
+    pub const DELETE: char = '\u{E74D}';
 }

@@ -95,6 +95,8 @@ impl Look {
 
     fn apply(&self, ctx: &egui::Context) {
         let style = build_style(&self.palette, self.appearance.text_scale);
+        let current = Current { palette: self.palette, text_scale: self.appearance.text_scale };
+        ctx.data_mut(|d| d.insert_temp(Id::unique(CURRENT), current));
         let theme = if self.palette.mode == ivred::tokens::Mode::Light { Theme::Light } else { Theme::Dark };
         // Both entries get the same style, so egui's own theme switch can't
         // pick a different one.
@@ -118,6 +120,29 @@ impl Look {
         painter.rect_stroke(r.rect, cr, Stroke::new(inner, p.focus_inner), StrokeKind::Outside);
         painter.rect_stroke(r.rect.expand(inner), cr, Stroke::new(outer, p.focus_outer), StrokeKind::Outside);
     }
+}
+
+/// Where the palette in use is kept for the widgets ([`palette`]).
+const CURRENT: &str = "ivred-current-look";
+
+#[derive(Clone, Copy)]
+struct Current {
+    palette: Palette,
+    text_scale: f32,
+}
+
+fn current(ctx: &egui::Context) -> Current {
+    ctx.data(|d| d.get_temp(Id::unique(CURRENT))).unwrap_or(Current { palette: Palette::LIGHT, text_scale: 1.0 })
+}
+
+/// The palette in use.
+pub fn palette(ctx: &egui::Context) -> Palette {
+    current(ctx).palette
+}
+
+/// Segoe Fluent Icons at `size` points, scaled with the Windows text size.
+pub fn icon_font(ctx: &egui::Context, size: f32) -> FontId {
+    FontId::new(size * current(ctx).text_scale, family(ICONS))
 }
 
 fn palette_for(a: &Appearance) -> Palette {
@@ -230,6 +255,9 @@ fn build_style(p: &Palette, scale: f32) -> egui::Style {
     s.icon_width_inner = size::CHECKBOX - 8.0;
     s.icon_spacing = space::S;
     s.tooltip_width = 320.0;
+    // Scroll bars take their own space and show whenever there is more to
+    // see, rather than floating in only on hover.
+    s.scroll = egui::style::ScrollStyle::solid();
 
     let v = &mut style.visuals;
     v.dark_mode = p.mode != ivred::tokens::Mode::Light;

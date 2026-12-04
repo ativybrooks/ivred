@@ -8,6 +8,7 @@ mod paint;
 #[cfg(feature = "harness")]
 mod shots;
 mod style;
+mod widgets;
 
 use eframe::egui;
 

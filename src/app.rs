@@ -2,10 +2,10 @@
 
 use crate::paint::{self, BoxState};
 use crate::style::{self, Look};
+use crate::widgets;
 use eframe::egui::{
-    self, Align, Checkbox, Color32, CursorIcon, FontId, Key, Layout, Modifiers, Pos2, Rect, RichText, ScrollArea,
-    Sense, Stroke, StrokeKind, TextFormat, TextureHandle, TextureOptions, Vec2,
-    collapsing_header::CollapsingState,
+    self, Align, Color32, CursorIcon, FontId, Key, Layout, Modifiers, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
+    StrokeKind, TextFormat, TextureHandle, TextureOptions, Vec2,
     containers::scroll_area::{DragScroll, ScrollSource},
     text::LayoutJob,
 };
@@ -960,18 +960,17 @@ impl IvredApp {
                             let checked = idx.iter().filter(|&&i| doc.items[i].checked).count();
                             let mut all = checked == idx.len();
                             let id = ui.make_persistent_id(rule.id());
-                            CollapsingState::load_with_default_open(ui.ctx(), id, true)
-                                .show_header(ui, |ui| {
-                                    let cb = Checkbox::new(&mut all, format!("{} ({})", rule.label(), idx.len()))
-                                        .indeterminate(checked > 0 && checked < idx.len());
-                                    if ui.add(cb).changed() {
-                                        for &i in &idx {
-                                            doc.items[i].checked = all;
-                                        }
-                                        changed = true;
+                            widgets::expander(ui, id, true, rule.label(), |ui| {
+                                let mixed = checked > 0 && checked < idx.len();
+                                let label = format!("{} ({})", rule.label(), idx.len());
+                                if widgets::tri_checkbox(ui, &mut all, mixed, label).changed() {
+                                    for &i in &idx {
+                                        doc.items[i].checked = all;
                                     }
-                                })
-                                .body(|ui| {
+                                    changed = true;
+                                }
+                            })
+                            .body(ui, |ui| {
                                     for &i in &idx {
                                         let copy_of = doc.items[i].copy_of;
                                         let label = match copy_of {
@@ -984,7 +983,7 @@ impl IvredApp {
                                             text = text.color(p.caution);
                                         }
                                         ui.horizontal(|ui| {
-                                            let mut r = ui.checkbox(&mut item.checked, text);
+                                            let mut r = widgets::checkbox(ui, &mut item.checked, text);
                                             #[cfg(feature = "harness")]
                                             if first_item {
                                                 crate::demo::mark(ui.ctx(), crate::demo::FIRST_ITEM, r.rect);
@@ -1029,9 +1028,8 @@ impl IvredApp {
                             );
                             let checked = unread.iter().filter(|&&i| doc.items[i].checked).count();
                             let mut all = checked == unread.len();
-                            let cb = Checkbox::new(&mut all, "Redact all unread areas")
-                                .indeterminate(checked > 0 && checked < unread.len());
-                            if ui.add(cb).changed() {
+                            let mixed = checked > 0 && checked < unread.len();
+                            if widgets::tri_checkbox(ui, &mut all, mixed, "Redact all unread areas").changed() {
                                 unread.iter().for_each(|&i| doc.items[i].checked = all);
                                 changed = true;
                             }
@@ -1039,7 +1037,7 @@ impl IvredApp {
                                 for &i in &unread {
                                     let item = &mut doc.items[i];
                                     ui.horizontal(|ui| {
-                                        changed |= ui.checkbox(&mut item.checked, item.m.masked.as_str()).changed();
+                                        changed |= widgets::checkbox(ui, &mut item.checked, item.m.masked.as_str()).changed();
                                         if page.is_some() && ui.small_button("Show").clicked() {
                                             jump = Some((item.page, item.boxes.first().copied()));
                                         }
@@ -1052,13 +1050,12 @@ impl IvredApp {
                         None => body(ui),
                         Some(p) => {
                             let id = ui.make_persistent_id("page");
-                            let mut go = false;
-                            CollapsingState::load_with_default_open(ui.ctx(), id, true)
-                                .show_header(ui, |ui| {
-                                    ui.strong(format!("Page {} ({})", p + 1, on_page.len()));
-                                    go = ui.small_button("Go to page").clicked();
-                                })
-                                .body(body);
+                            let name = format!("page {}", p + 1);
+                            let go = widgets::expander(ui, id, true, &name, |ui| {
+                                ui.strong(format!("Page {} ({})", p + 1, on_page.len()));
+                                ui.small_button("Go to page").clicked()
+                            })
+                            .body(ui, body);
                             if go {
                                 jump = Some((p, None));
                             }
@@ -1691,7 +1688,7 @@ impl IvredApp {
         let mut open = self.show_settings;
         let mut rescan = false;
         // Taller than small windows: the content scrolls.
-        let max_height = ctx.content_rect().height() - 2.0 * space::XXL - size::DIALOG_CHROME;
+        let max_height = ctx.content_rect().height() - 2.0 * space::XXL - size::DIALOG_FOOTER_HEIGHT - size::DIALOG_MARGIN;
         egui::Window::new("Settings").open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
             ScrollArea::vertical()
                 .max_height(max_height)
@@ -1714,12 +1711,12 @@ impl IvredApp {
             ui.strong("Detection rules");
             for rule in self.registry.rules() {
                 let on = self.enabled.entry(rule.id()).or_insert(true);
-                *rescan |= ui.checkbox(on, rule.label()).changed();
+                *rescan |= widgets::checkbox(ui, on, rule.label()).changed();
             }
             ui.separator();
             ui.strong("Boxes");
             ui.add(egui::Slider::new(&mut self.padding, 0.0..=20.0).step_by(1.0).text("padding (px)"));
-            ui.checkbox(&mut self.hide_length, "Hide length").on_hover_text(
+            widgets::checkbox(ui, &mut self.hide_length, "Hide length").on_hover_text(
                 "Widen each box to a fixed step (about four characters), or to the end of the line when \
                  nothing follows it, so the box width doesn't reveal how long the hidden text is. Boxes may \
                  then cover some neighbouring text.",
@@ -1729,13 +1726,13 @@ impl IvredApp {
             ui.horizontal(|ui| {
                 ui.label("Resolution:");
                 for dpi in flatten::DPIS {
-                    ui.radio_value(&mut self.pdf_export.dpi, dpi, format!("{dpi} dpi"));
+                    widgets::radio_value(ui, &mut self.pdf_export.dpi, dpi, format!("{dpi} dpi"));
                 }
             });
             ui.horizontal(|ui| {
                 ui.label("Pages:");
                 for images in [flatten::PageImages::Auto, flatten::PageImages::Jpeg, flatten::PageImages::Lossless] {
-                    ui.radio_value(&mut self.pdf_export.images, images, images.label());
+                    widgets::radio_value(ui, &mut self.pdf_export.images, images, images.label());
                 }
             });
             ui.add(
@@ -1750,7 +1747,8 @@ impl IvredApp {
             );
             ui.separator();
             ui.strong("Privacy");
-            if ui.checkbox(&mut self.capture_on, "Hide this window from screenshots and screen sharing").changed() {
+            let hide = "Hide this window from screenshots and screen sharing";
+            if widgets::checkbox(ui, &mut self.capture_on, hide).changed() {
                 self.capture = platform::set_capture_protection(self.hwnd, self.capture_on);
             }
             let (color, text) = match self.capture {
