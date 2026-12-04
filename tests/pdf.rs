@@ -628,3 +628,53 @@ fn copies_are_found_on_every_page() {
     assert_eq!(doc.matched_str(copies[0]), "Kp9xL2vQ7mZt");
     assert_eq!(doc.redaction_boxes_on(1, false).len(), 1);
 }
+
+/// When a PDF is first opened, low-confidence items (random-looking strings,
+/// failed checksums) start unticked and normal matches (a URL) ticked, and
+/// no unticked value gets a ticked copy.
+#[test]
+fn low_confidence_items_start_unticked_in_a_pdf() {
+    use ivred::detect::Confidence;
+    init();
+    let bytes = build_pdf(&[Page {
+        width: 595.0,
+        height: 842.0,
+        rotate: 0,
+        lines: &[
+            (72.0, 760.0, "Docs: https://example.org/docs?id=42"),
+            (72.0, 730.0, "ref Xq7vL2pT9mRk4sWzA1bN8cYd for the build"),
+            (72.0, 700.0, "Card 4111 1111 1111 1112"),
+            (72.0, 670.0, "IBAN IT61 X054 2811 1010 0000 0123 456"),
+            (72.0, 640.0, "again ref Xq7vL2pT9mRk4sWzA1bN8cYd"),
+        ],
+    }]);
+    let registry = Registry::with_default_rules();
+    let scans = all_scans(&bytes);
+    let mut doc = Document::from_pdf("a.pdf".into(), zeroize::Zeroizing::new(bytes.clone()), scans.len());
+    for (i, s) in scans.into_iter().enumerate() {
+        let none = OcrPage { language: String::new(), lines: Vec::new(), passes: Vec::new(), unread: Vec::new() };
+        doc.set_page_scan(i, Ok((s, Ok(none))), &registry, |_| true);
+    }
+    let all: Vec<_> =
+        doc.items.iter().map(|i| (i.m.rule_id, doc.matched_str(i).to_string(), i.m.confidence, i.checked)).collect();
+    let url = doc.items.iter().find(|i| i.m.rule_id == "url").unwrap_or_else(|| panic!("{all:#?}"));
+    assert!(url.checked, "{all:#?}");
+    for rule in ["entropy", "card", "iban"] {
+        let low: Vec<_> = doc.items.iter().filter(|i| i.m.rule_id == rule).collect();
+        assert!(!low.is_empty(), "no {rule} item: {all:#?}");
+        for i in low {
+            assert_eq!(i.m.confidence, Confidence::Low, "{all:#?}");
+            assert!(!i.checked, "{rule} starts ticked: {all:#?}");
+        }
+    }
+    assert_eq!(doc.items.iter().filter(|i| i.m.rule_id == "entropy").count(), 2, "{all:#?}");
+    // Copies exist only of ticked values, never of the unticked ones.
+    for c in doc.items.iter().filter(|i| i.copy_of.is_some()) {
+        assert!(doc.items[c.copy_of.unwrap()].checked, "{all:#?}");
+        assert_ne!(c.m.rule_id, "entropy", "{all:#?}");
+    }
+    // Only the ticked items are burned in: the URL (and anything high
+    // confidence), never the random string.
+    let ticked: Vec<_> = doc.items.iter().filter(|i| i.checked).map(|i| i.m.rule_id).collect();
+    assert!(!ticked.contains(&"entropy") && !ticked.contains(&"card"), "{all:#?}");
+}

@@ -163,3 +163,27 @@ fn other_copies_of_ticked_values_are_redacted() {
     doc.refresh_copies();
     assert!(doc.items.iter().all(|i| i.copy_of.is_none()));
 }
+
+/// Same for a text file: low-confidence items start unticked, a URL ticked.
+#[test]
+fn low_confidence_items_start_unticked_in_a_text_file() {
+    use ivred::document::Document;
+    let text = "Docs: https://example.org/docs?id=42\n\
+                ref Xq7vL2pT9mRk4sWzA1bN8cYd for the build\n\
+                Card 4111 1111 1111 1112\n\
+                again ref Xq7vL2pT9mRk4sWzA1bN8cYd\n";
+    let doc = Document::from_text(
+        "a.txt".into(),
+        zeroize::Zeroizing::new(text.into()),
+        &Registry::with_default_rules(),
+        |_| true,
+    );
+    let all: Vec<_> = doc.items.iter().map(|i| (i.m.rule_id, doc.matched_str(i), i.m.confidence, i.checked)).collect();
+    assert!(doc.items.iter().any(|i| i.m.rule_id == "url" && i.checked), "{all:#?}");
+    for rule in ["entropy", "card"] {
+        let low: Vec<_> = doc.items.iter().filter(|i| i.m.rule_id == rule).collect();
+        assert!(!low.is_empty(), "no {rule} item: {all:#?}");
+        assert!(low.iter().all(|i| i.m.confidence == Confidence::Low && !i.checked), "{all:#?}");
+    }
+    assert!(doc.items.iter().all(|i| i.copy_of.is_none()), "{all:#?}");
+}
