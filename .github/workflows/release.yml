@@ -1,6 +1,7 @@
 name: Release
 
-# Push a version tag (e.g. v2.0.0) matching Cargo.toml's version to build
+# Push a version tag (e.g. v2.0.0, or v2.0.0-rc1 for a pre-release)
+# matching Cargo.toml's version to build
 # the Windows zip (ivred.exe + the pinned pdfium.dll + licences, see
 # tools/package_release.ps1) and publish it with its SHA-256 checksum and
 # the notes in docs/release-notes/<tag>.md.
@@ -27,7 +28,10 @@ jobs:
         shell: pwsh
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-          if ("v$version" -ne "${{ github.ref_name }}") {
+          # A release candidate (v2.0.0-rc1) is built from the version it
+          # leads to.
+          $base = "${{ github.ref_name }}" -replace '-rc\d+$', ''
+          if ("v$version" -ne $base) {
             throw "Tag ${{ github.ref_name }} does not match Cargo.toml version $version"
           }
 
@@ -63,3 +67,7 @@ jobs:
             dist/*.zip
             dist/*.sha256
           body_path: docs/release-notes/${{ github.ref_name }}.md
+          # Release candidates are pre-releases and never become "latest",
+          # so the last stable release stays the default download.
+          prerelease: ${{ contains(github.ref_name, '-rc') }}
+          make_latest: ${{ contains(github.ref_name, '-rc') && 'false' || 'true' }}
