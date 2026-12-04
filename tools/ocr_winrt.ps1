@@ -1,5 +1,5 @@
 # Reads text from PNG files with Windows OCR, through PowerShell's own
-# WinRT bridge: independent of ivred's OCR code (no preprocessing, merging
+# WinRT bridge: independent of IVRed's OCR code (no preprocessing, merging
 # or detection). Used by tools/check_leaks.py.
 #
 # Usage: powershell -NoProfile -File tools/ocr_winrt.ps1 <list.txt>

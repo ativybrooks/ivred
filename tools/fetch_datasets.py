@@ -1,7 +1,7 @@
 """Download public document-image datasets into test-data/ (git-ignored).
 
 Never commit downloaded data: these datasets have their own licences
-(research use) and are not redistributed with ivred.
+(research use) and are not redistributed with IVRed.
 
   FUNSD  - 199 scanned forms (Jaume et al., 2019)
            https://guillaumejaume.github.io/FUNSD/
@@ -13,7 +13,7 @@ can be fed straight to the batch harness:
 
   cargo run --release --features harness -- --batch test-data/datasets/funsd/images test-data/funsd-out
 
-These datasets have no ground truth for ivred's categories; they measure
+These datasets have no ground truth for IVRed's categories; they measure
 false positives, unread-area flagging and speed on real scans.
 
 Usage:  python tools/fetch_datasets.py [funsd] [sroie]   (default: both)

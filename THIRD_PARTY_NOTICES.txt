@@ -1,7 +1,7 @@
-Third-party notices for ivred
+Third-party notices for IVRed
 =============================
 
-ivred is MIT-licensed (see LICENSE.txt). The release contains the
+IVRed is MIT-licensed (see LICENSE.txt). The release contains the
 following third-party software.
 
 PDFium

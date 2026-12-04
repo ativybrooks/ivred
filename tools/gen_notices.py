@@ -35,7 +35,7 @@ def metadata():
 
 
 def shipped(meta):
-    """Packages reachable from ivred through normal dependencies."""
+    """Packages reachable from IVRed through normal dependencies."""
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     root = meta["resolve"]["root"]
     seen, todo = set(), [root]
@@ -80,10 +80,10 @@ def authors(pkg):
 
 def render(pkgs):
     lines = [
-        "Third-party notices for ivred",
+        "Third-party notices for IVRed",
         "=" * 29,
         "",
-        "ivred is MIT-licensed (see LICENSE.txt). The release contains the",
+        "IVRed is MIT-licensed (see LICENSE.txt). The release contains the",
         "following third-party software.",
         "",
         "PDFium",

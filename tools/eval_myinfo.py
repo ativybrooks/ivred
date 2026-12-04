@@ -1,6 +1,6 @@
 """Recall and false positives of "My info" detection (M6).
 
-Runs a harness build of ivred once per fake profile from
+Runs a harness build of IVRed once per fake profile from
 tools/gen_synth_myinfo.py, with that profile as the user's My info, over the
 whole My info corpus, and optionally over other corpora that contain no
 My info at all:
@@ -69,7 +69,7 @@ def main():
     ap.add_argument("--clean", type=Path, nargs="*", default=[])
     ap.add_argument("--exe", type=Path, default=Path("target/agent/release/ivred.exe"))
     ap.add_argument("--out", type=Path, default=Path("test-data/myinfo-eval"))
-    ap.add_argument("--jobs", type=int, help="files ivred processes at once (fewer use less memory)")
+    ap.add_argument("--jobs", type=int, help="files IVRed processes at once (fewer use less memory)")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 

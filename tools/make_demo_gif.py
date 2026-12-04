@@ -1,4 +1,4 @@
-"""Record docs/demo.gif from ivred's scripted demo mode.
+"""Record docs/demo.gif from IVRed's scripted demo mode.
 
 The app is built with the test harness and started as
 `ivred --demo <image> <frames_dir>`: it plays a fixed sequence on a fake

@@ -1,4 +1,4 @@
-//! The only files ivred writes besides exports, both in `%APPDATA%\ivred\`:
+//! The only files IVRed writes besides exports, both in `%APPDATA%\ivred\`:
 //!
 //! - `settings.txt`: non-sensitive settings as plain `key=value` lines
 //!   (rule switches, box padding, Hide length, PDF export quality). Never
@@ -59,7 +59,7 @@ fn images_name(i: PageImages) -> &'static str {
 
 impl Settings {
     pub fn to_text(&self) -> String {
-        let mut s = String::from("# ivred settings. Only these options are saved; delete this file to reset them.\n");
+        let mut s = String::from("# IVRed settings. Only these options are saved; delete this file to reset them.\n");
         s += &format!("padding={}\n", self.padding);
         s += &format!("hide_length={}\n", self.hide_length);
         s += &format!("pdf_dpi={}\n", self.pdf.dpi);
@@ -156,7 +156,7 @@ pub fn decode_my_info(bytes: &[u8]) -> Result<Vec<Entry>, String> {
     let rest = bytes.strip_prefix(MAGIC.as_slice()).ok_or_else(bad)?;
     let (&version, mut rest) = rest.split_first().ok_or_else(bad)?;
     if version != VERSION {
-        return Err("The My info file was saved by a newer ivred.".into());
+        return Err("The My info file was saved by a newer IVRed.".into());
     }
     let mut take = |n: usize| -> Result<&[u8], String> {
         let (head, tail) = rest.split_at_checked(n).ok_or_else(bad)?;

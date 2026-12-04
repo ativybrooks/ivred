@@ -1,4 +1,4 @@
-# How ivred removes redacted content from PDFs
+# How IVRed removes redacted content from PDFs
 
 Status: **accepted** (2026-12-02, v2)
 
@@ -34,7 +34,7 @@ the pixels, and a **new** PDF is written with one image per page.
   resolution (150, 200 or 300 dpi) and the encoding per page (JPEG,
   smaller; or PNG/Flate, lossless). Output sizes for the harness PDFs are
   below.
-- **What it can't fix:** a secret ivred didn't detect stays visible in the
+- **What it can't fix:** a secret IVRed didn't detect stays visible in the
   image, exactly as with screenshots. Detection, the unread-area warning
   and the verification re-scan (M5) address that.
 
@@ -131,7 +131,7 @@ test that every box width is a step multiple or reaches the line end.
   ([pdf-writer](https://crates.io/crates/pdf-writer) 0.15, from the Typst
   project, MIT/Apache-2.0, pure Rust; its only dependencies are bitflags,
   itoa, memchr and ryu, all already common in Rust builds).
-  It writes exactly what ivred asks for: a catalog, a page tree, and per
+  It writes exactly what IVRed asks for: a catalog, a page tree, and per
   page one image XObject and a one-line content stream. No info
   dictionary, no XMP, one cross-reference table. Writing the file with
   PDFium instead was considered; pdf-writer makes the exact contents of

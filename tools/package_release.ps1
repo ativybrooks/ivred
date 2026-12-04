@@ -3,9 +3,9 @@
 #
 # The zip holds one folder:
 #   ivred.exe                  the app (cargo build --release, no harness)
-#   pdfium.dll                 the pinned PDFium; ivred loads it only from
+#   pdfium.dll                 the pinned PDFium; IVRed loads it only from
 #                              its own folder and only if its SHA-256 matches
-#   LICENSE.txt                ivred's licence (MIT)
+#   LICENSE.txt                IVRed's licence (MIT)
 #   THIRD_PARTY_NOTICES.txt    licences of every crate compiled into the exe and the icon font
 #   licenses/pdfium/           PDFium's licence and those of its libraries
 #   licenses/pdfium-binaries.txt

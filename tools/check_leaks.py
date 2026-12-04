@@ -1,7 +1,7 @@
-"""Try to recover redacted values from every ivred output format, with tools
-independent of ivred (the M5 harness test).
+"""Try to recover redacted values from every IVRed output format, with tools
+independent of IVRed (the M5 harness test).
 
-For each output of `ivred --batch <in> <out>`, every value that ivred
+For each output of `ivred --batch <in> <out>`, every value that IVRed
 redacted (per `<out>/evaluation.json` from tools/evaluate.py: all truth
 values except those listed as missed or not redacted by default) is
 searched for in:
@@ -9,7 +9,7 @@ searched for in:
   text files   the output text
   images       Windows OCR of the output image, read through PowerShell's
                own WinRT bridge (tools/ocr_winrt.ps1), at its size and
-               upscaled, with no preprocessing from ivred
+               upscaled, with no preprocessing from IVRed
   PDFs         every page image pypdf extracts from the output, OCR'd the
                same way, plus tools/check_pdf_leaks.py (text, strings,
                streams and structure) for every truth value
@@ -115,7 +115,7 @@ def main():
     args = ap.parse_args()
 
     evaluation = json.loads((args.out_dir / "evaluation.json").read_text(encoding="utf-8"))
-    # Values ivred didn't detect, or only flagged, aren't redacted: finding
+    # Values IVRed didn't detect, or only flagged, aren't redacted: finding
     # them is a recall miss (in evaluation.md), not a leak.
     not_redacted = {(m["file"], m["value"]) for k in ("missed", "not_redacted_by_default") for m in evaluation[k]}
 

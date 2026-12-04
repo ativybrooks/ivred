@@ -9,7 +9,7 @@
 //! Each function opens the document again. PDFium parses lazily, so that is
 //! cheap, and no PDFium state is kept between calls.
 //!
-//! PDFium's own internal buffers cannot be wiped; every copy ivred makes
+//! PDFium's own internal buffers cannot be wiped; every copy IVRed makes
 //! (text, rendered pixels) is held in zeroizing buffers.
 
 use crate::raster::{PixelRect, Rgba};
@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 use zeroize::Zeroizing;
 
 include!("pdfium_pin.rs");
-/// Largest PDF ivred opens.
+/// Largest PDF IVRed opens.
 pub const MAX_PDF_BYTES: u64 = 200 * 1024 * 1024;
 /// Largest rendered page side, in pixels (memory guard for huge pages).
 const MAX_RENDER_SIDE: f32 = 12_000.0;
@@ -69,7 +69,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// What the user is told when PDF support is off; the rest of ivred keeps working.
+/// What the user is told when PDF support is off; the rest of IVRed keeps working.
 const STILL_WORKS: &str = "Images and text files still work.";
 
 fn missing() -> PdfError {
@@ -81,7 +81,7 @@ pub fn check_dll(path: &Path) -> Result<(), PdfError> {
     let bytes = std::fs::read(path).map_err(|_| missing())?;
     if sha256_hex(&bytes) != PDFIUM_SHA256 {
         return Err(PdfError::Unavailable(format!(
-            "{PDFIUM_DLL} is not the PDFium build this ivred was tested with ({PDFIUM_VERSION}), so it was not loaded. Reinstall ivred from its release zip. {STILL_WORKS}"
+            "{PDFIUM_DLL} is not the PDFium build this IVRed was tested with ({PDFIUM_VERSION}), so it was not loaded. Reinstall IVRed from its release zip. {STILL_WORKS}"
         )));
     }
     Ok(())
@@ -103,7 +103,7 @@ fn load(path: Option<&Path>) -> Result<Pdfium, PdfError> {
 }
 
 /// Loads PDFium once, lazily: the PDF functions call this on first use, so
-/// ivred starts (and handles images and text) even when PDFium is missing or
+/// IVRed starts (and handles images and text) even when PDFium is missing or
 /// refused. The outcome is kept for the session. `path` overrides the
 /// default locations (tests); it only has an effect on the first call.
 pub fn init(path: Option<&Path>) -> Result<(), PdfError> {
@@ -197,7 +197,7 @@ pub fn page_text(bytes: &[u8], index: usize) -> Result<PageText, PdfError> {
     Ok(out)
 }
 
-/// One page as ivred analyses and shows it: rendered at a fixed resolution,
+/// One page as IVRed analyses and shows it: rendered at a fixed resolution,
 /// with the text layer positioned on that image.
 pub struct PageScan {
     pub image: Rgba,

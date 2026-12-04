@@ -15,7 +15,7 @@ Every PDF gets `<file>.truth.json` beside it:
               never contain: info (document info), xmp, attachment,
               javascript, annotation, bookmark, form_field, old_revision
               (only in an earlier incremental-update version)
-  password    set for encrypted PDFs (ivred must refuse them clearly)
+  password    set for encrypted PDFs (IVRed must refuse them clearly)
 
 Scanned and mixed PDFs reuse gen_synth.render_image, so their images vary
 and degrade exactly like the image corpus (shrunk to fit the page).

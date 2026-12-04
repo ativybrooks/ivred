@@ -1,4 +1,4 @@
-//! ivred: offline detection and redaction of sensitive data.
+//! IVRed: offline detection and redaction of sensitive data.
 //!
 //! The library half holds everything that is platform independent and
 //! testable (detectors, masking, redaction, file decoding). Platform specific

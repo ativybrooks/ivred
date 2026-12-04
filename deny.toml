@@ -1,6 +1,6 @@
 # cargo-deny configuration. Run with `cargo deny check`.
 #
-# The most important section is [bans]: ivred must never talk to the
+# The most important section is [bans]: IVRed must never talk to the
 # network, so any crate that exists to do networking is banned outright,
 # even as an indirect dependency.
 

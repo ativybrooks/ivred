@@ -1,14 +1,14 @@
-"""Compare an ivred batch report with the ground truth from gen_synth.py.
+"""Compare an IVRed batch report with the ground truth from gen_synth.py.
 
 Usage:  python tools/evaluate.py <in_dir> <out_dir>
   in_dir:  generated files + *.truth.json      (e.g. test-data/synth)
   out_dir: output of `ivred --batch in_dir out_dir` (contains report.json)
 
 For every fake secret:
-- redacted: covered by what ivred burns/redacts by default (checked items).
+- redacted: covered by what IVRed burns/redacts by default (checked items).
   Text: every byte of the secret. Images and PDFs: >= 90% of the secret's
   box (PDF truth boxes, in points from the top-left of the unrotated page,
-  are mapped onto the page image ivred reports, rotation included).
+  are mapped onto the page image IVRed reports, rotation included).
 - flagged:  touched by any detection, including unchecked low-confidence
   matches and unread-text areas (the user sees it and can tick it).
 - missed:   neither. Every missed secret is listed with its file name.
@@ -105,7 +105,7 @@ def main():
     missed, partial = [], []
     unmatched = defaultdict(int)
     ms_images = []
-    # Password-protected PDFs are out of scope (ivred refuses them with a
+    # Password-protected PDFs are out of scope (IVRed refuses them with a
     # message); they are counted apart instead of as misses.
     unsupported = {"files": 0, "secrets": 0}
 
@@ -170,12 +170,12 @@ def main():
         return f"{100 * n / d:.1f}%" if d else "-"
 
     total = {k: sum(v[k] for v in stats.values()) for k in ("total", "redacted", "flagged")}
-    lines = ["# ivred recall on synthetic data", "",
+    lines = ["# IVRed recall on synthetic data", "",
              f"{total['total']} fake secrets. **Redacted by default: {pct(total['redacted'], total['total'])}**, "
              f"flagged for review (incl. low-confidence / unread areas): {pct(total['flagged'], total['total'])}.", ""]
     if unsupported["files"]:
         lines += [f"Not counted: {unsupported['files']} password-protected PDFs with {unsupported['secrets']} "
-                  "secrets (not supported; ivred refuses them with a message).", ""]
+                  "secrets (not supported; IVRed refuses them with a message).", ""]
     if ms_images:
         ms_images.sort()
         lines += [f"OCR time per image: median {ms_images[len(ms_images) // 2]} ms, max {ms_images[-1]} ms.", ""]
