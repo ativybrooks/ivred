@@ -12,7 +12,7 @@ use crate::detect::{Confidence, Registry};
 use crate::document::{Document, OcrState, PageState, UNREAD_RULE, burned_box};
 use crate::export::{self, Format};
 use crate::flatten;
-use crate::raster;
+use crate::raster::{self, PixelRect};
 use crate::text_io::{self, FileKind};
 use crate::verify;
 use std::collections::BTreeMap;
@@ -39,6 +39,9 @@ pub struct Settings {
     /// "My info" values to detect, read from a file of `label<TAB>value`
     /// lines (`--myinfo FILE`; the harness writes fake ones).
     pub my_info: Vec<(String, String)>,
+    /// Export PDFs with the "keep text" spike ([`crate::keep_text`]) instead
+    /// of flattening, and measure it (`--keep-text`).
+    pub keep_text: bool,
 }
 
 impl Default for Settings {
@@ -49,6 +52,7 @@ impl Default for Settings {
             verify_threads: 1,
             jobs: None,
             my_info: Vec::new(),
+            keep_text: false,
         }
     }
 }
@@ -68,6 +72,7 @@ impl Settings {
                 "--lossless" => s.flatten.images = flatten::PageImages::Lossless,
                 "--jpeg" => s.flatten.images = flatten::PageImages::Jpeg,
                 "--hide-length" => s.hide_length = true,
+                "--keep-text" => s.keep_text = true,
                 "--myinfo" => {
                     let path = it.next().ok_or("--myinfo takes a file")?;
                     let text = std::fs::read_to_string(path).map_err(|e| format!("Cannot read {path}: {e}"))?;
@@ -115,6 +120,9 @@ struct FileReport {
     still_readable: usize,
     verify_millis: u128,
     verify_ocr: bool,
+    /// `--keep-text`: what the export did and the checks of its output, as
+    /// a JSON object.
+    keep_text: Option<String>,
 }
 
 fn json_str(s: &str) -> String {
@@ -169,6 +177,7 @@ fn process(path: &Path, out_dir: &Path, registry: &Registry, settings: &Settings
         still_readable: 0,
         verify_millis: 0,
         verify_ocr: false,
+        keep_text: None,
     };
     let result = (|| -> Result<Document, String> {
         match text_io::kind_of(path) {
@@ -245,8 +254,17 @@ fn process(path: &Path, out_dir: &Path, registry: &Registry, settings: &Settings
                             size: body.pages[i].size.unwrap_or((1, 1)),
                         })
                         .collect();
-                    let out = flatten::flatten(&body.bytes, &boxes, PADDING, settings.flatten, |_| ())
-                        .map_err(|e| e.to_string())?;
+                    let out = if settings.keep_text {
+                        let (out, kt) = crate::keep_text::keep_text(&body.bytes, &boxes, PADDING, true)
+                            .map_err(|e| e.to_string())?;
+                        let (plain, _) = crate::keep_text::keep_text(&body.bytes, &boxes, PADDING, false)
+                            .map_err(|e| e.to_string())?;
+                        rep.keep_text = Some(keep_text_checks(&body.bytes, &out, &plain, &boxes, &kt)?);
+                        out
+                    } else {
+                        flatten::flatten(&body.bytes, &boxes, PADDING, settings.flatten, |_| ())
+                            .map_err(|e| e.to_string())?
+                    };
                     rep.output_bytes = out.len();
                     rep.export_millis = export_start.elapsed().as_millis();
                     let t = Instant::now();
@@ -318,6 +336,182 @@ fn process(path: &Path, out_dir: &Path, registry: &Registry, settings: &Settings
     rep
 }
 
+/// Checks of a "keep text" export, per page, as a JSON object:
+///
+/// - `diff_px`: pixels outside the boxes that differ (any channel by more
+///   than 64) between the original with the boxes burned in and the export
+///   without moved text (`plain`): content lost, moved or exposed;
+/// - `words`/`missing_words`: words of the original's text layer clear of
+///   every box, and those no longer in the export's text (not selectable);
+/// - `after_box`/`exact_plain`/`exact_moved`: boxes with text after them
+///   on the line, and how often that text sits at exactly its original
+///   position without and with moving (an exact position gives away the
+///   exact width of what was removed).
+fn keep_text_checks(
+    original: &[u8],
+    out: &[u8],
+    plain: &[u8],
+    boxes: &[flatten::PageBoxes],
+    kt: &crate::keep_text::Report,
+) -> Result<String, String> {
+    use crate::pdf::PageScan;
+    let scans = |b: &[u8]| -> Result<Vec<PageScan>, String> {
+        let mut v = Vec::new();
+        crate::pdf::scan_pages(b, analyse::ANALYSIS_DPI, |_, s| {
+            v.push(s);
+            true
+        })
+        .map_err(|e| e.to_string())?;
+        v.into_iter().collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    };
+    let (orig, moved, plain) = (scans(original)?, scans(out)?, scans(plain)?);
+    let mut pages = Vec::new();
+    let (mut t_diff, mut t_words, mut t_missing, mut t_after, mut t_exact_plain, mut t_exact_moved) =
+        (0, 0, 0, 0, 0, 0);
+    let (mut t_by_chance, mut t_far) = (0, 0);
+    for (i, o) in orig.iter().enumerate() {
+        let (Some(m), Some(p), Some(bx)) = (moved.get(i), plain.get(i), boxes.get(i)) else {
+            return Err(format!("page {} missing from the export", i + 1));
+        };
+        let padded: Vec<PixelRect> = bx
+            .boxes
+            .iter()
+            .map(|r| {
+                let (x0, y0, x1, y1) = r.padded_pixels(PADDING, bx.size.0, bx.size.1);
+                PixelRect::new(x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32)
+            })
+            .collect();
+        // Render difference outside the boxes (1 px margin for antialiasing).
+        let burned = export::burn_boxes(&o.image, &bx.boxes, PADDING);
+        let (w, h) = (burned.width.min(p.image.width), burned.height.min(p.image.height));
+        let (mut diff, mut far) = (0usize, 0usize);
+        for y in 0..h {
+            for x in 0..w {
+                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                if padded
+                    .iter()
+                    .any(|r| fx > r.x - 1.0 && fx < r.right() + 1.0 && fy > r.y - 1.0 && fy < r.bottom() + 1.0)
+                {
+                    continue;
+                }
+                let a = ((y * burned.width + x) * 4) as usize;
+                let c = ((y * p.image.width + x) * 4) as usize;
+                if (0..3).any(|k| burned.pixels[a + k].abs_diff(p.image.pixels[c + k]) > 64) {
+                    diff += 1;
+                    // More than 4 px from every box: not a glyph partly under
+                    // a box that was removed whole.
+                    if !padded
+                        .iter()
+                        .any(|r| fx > r.x - 4.0 && fx < r.right() + 4.0 && fy > r.y - 4.0 && fy < r.bottom() + 4.0)
+                    {
+                        far += 1;
+                    }
+                }
+            }
+        }
+        // Words clear of every box must still be in the text.
+        let hit = |r: &PixelRect| {
+            padded.iter().any(|b| r.x < b.right() && b.x < r.right() && r.y < b.bottom() && b.y < r.bottom())
+        };
+        let compact = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        let out_text = compact(&m.text);
+        let (mut words, mut missing) = (0, 0);
+        let mut start = 0;
+        for word in o.text.split(char::is_whitespace) {
+            let range = start..start + word.len();
+            start += word.len() + o.text[start + word.len()..].chars().next().map_or(0, char::len_utf8);
+            let rects: Vec<&PixelRect> =
+                o.chars.iter().filter(|(off, _)| range.contains(off)).map(|(_, r)| r).collect();
+            if word.is_empty() || rects.is_empty() || rects.iter().any(|r| hit(r)) {
+                continue;
+            }
+            words += 1;
+            if !out_text.contains(&compact(word)) {
+                missing += 1;
+            }
+        }
+        // The first visible character after each box in reading order (text
+        // order, same line), and whether the export still has a character at
+        // exactly that spot: works at any page rotation.
+        let first_after = |b: &PixelRect| -> Option<(usize, PixelRect)> {
+            let last = o
+                .chars
+                .iter()
+                .filter(|(_, r)| {
+                    let ov = |a: &PixelRect| {
+                        (a.right().min(b.right()) - a.x.max(b.x)).max(0.0)
+                            * (a.bottom().min(b.bottom()) - a.y.max(b.y)).max(0.0)
+                    };
+                    ov(r) > 0.5 * r.w * r.h
+                })
+                .map(|(off, _)| *off)
+                .max()?;
+            let rest = &o.text[last..];
+            let line_end = rest.find(|c: char| c.is_control()).map_or(o.text.len(), |i| last + i);
+            o.chars
+                .iter()
+                .filter(|(off, r)| *off > last && *off < line_end && !hit(r))
+                .map(|(off, r)| (*off, *r))
+                .next()
+        };
+        // The same character at exactly that spot (a monospaced line moved
+        // by whole characters puts another letter there).
+        let same = |s: &PageScan, (off, r): (usize, PixelRect)| {
+            let want = o.text[off..].chars().next();
+            s.chars.iter().any(|(co, c)| {
+                (c.x - r.x).abs() < 0.05
+                    && (c.y - r.y).abs() < 0.05
+                    && (c.w - r.w).abs() < 0.05
+                    && s.text[*co..].chars().next() == want
+            })
+        };
+        let (mut after, mut exact_plain, mut exact_moved, mut by_chance) = (0, 0, 0, 0);
+        let mut exact_where: Vec<String> = Vec::new();
+        let moves = kt.moves.get(i).cloned().unwrap_or_default();
+        for (k, b) in padded.iter().enumerate() {
+            let Some(found) = first_after(b) else { continue };
+            after += 1;
+            exact_plain += usize::from(same(p, found));
+            // Already a fixed gap after the box in the original: the move
+            // was too small to see, and the position still says nothing
+            // the box doesn't.
+            let tiny = moves.get(k).copied().flatten().is_some_and(|d| d.abs() * analyse::ANALYSIS_DPI / 72.0 < 0.5);
+            if same(m, found) && tiny {
+                by_chance += 1;
+            } else if same(m, found) {
+                exact_moved += 1;
+                exact_where.push(format!("[{:.0},{:.0},{:.0},{:.0}]", b.x, b.y, b.w, b.h));
+            }
+        }
+        pages.push(format!(
+            "{{\"diff_px\":{diff},\"diff_far_px\":{far},\"words\":{words},\"missing_words\":{missing},\"after_box\":{after},             \"exact_plain\":{exact_plain},\"exact_moved\":{exact_moved},\"by_chance\":{by_chance},\"exact_where\":[{}]}}",
+            exact_where.join(",")
+        ));
+        t_diff += diff;
+        t_far += far;
+        t_words += words;
+        t_missing += missing;
+        t_after += after;
+        t_exact_plain += exact_plain;
+        t_exact_moved += exact_moved;
+        t_by_chance += by_chance;
+    }
+    let problems: Vec<String> =
+        kt.problems.iter().map(|(p, why)| format!("{{\"page\":{p},\"why\":{}}}", json_str(why))).collect();
+    Ok(format!(
+        "{{\"diff_px\":{t_diff},\"diff_far_px\":{t_far},\"words\":{t_words},\"missing_words\":{t_missing},\"after_box\":{t_after},         \"exact_plain\":{t_exact_plain},\"exact_moved\":{t_exact_moved},\"by_chance\":{t_by_chance},\"text_objects_split\":{},         \"glyphs_redrawn\":{},\"glyphs_removed\":{},\"glyphs_moved\":{},\"images_blanked\":{},         \"paths_removed\":{},\"paths_partly_covered\":{},\"problems\":[{}],\"pages\":[{}]}}",
+        kt.text_objects_split,
+        kt.glyphs_redrawn,
+        kt.glyphs_removed,
+        kt.glyphs_moved,
+        kt.images_blanked,
+        kt.paths_removed,
+        kt.paths_partly_covered,
+        problems.join(","),
+        pages.join(",")
+    ))
+}
+
 fn write_reports(out_dir: &Path, reports: &[FileReport]) -> Result<(), String> {
     let mut totals: BTreeMap<&str, usize> = BTreeMap::new();
     for r in reports {
@@ -338,7 +532,7 @@ fn write_reports(out_dir: &Path, reports: &[FileReport]) -> Result<(), String> {
             "{{\"file\":{},\"kind\":\"{}\",\"error\":{},\"millis\":{},\"language\":{},\"counts\":{{{}}},\
              \"low_confidence\":{},\"unread\":{},\"dpi\":{},\"pages\":[{}],\"page_errors\":{},\
              \"output_bytes\":{},\"export_millis\":{},\"still_readable\":{},\"verify_millis\":{},\
-             \"verify_ocr\":{},\"detections\":[{}]}}{}",
+             \"verify_ocr\":{},\"keep_text\":{},\"detections\":[{}]}}{}",
             json_str(&r.file),
             r.kind,
             r.error.as_deref().map_or("null".into(), json_str),
@@ -355,6 +549,7 @@ fn write_reports(out_dir: &Path, reports: &[FileReport]) -> Result<(), String> {
             r.still_readable,
             r.verify_millis,
             r.verify_ocr,
+            r.keep_text.as_deref().unwrap_or("null"),
             r.detections.join(","),
             if i + 1 < reports.len() { "," } else { "" }
         );

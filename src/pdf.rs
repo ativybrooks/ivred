@@ -120,6 +120,12 @@ fn pdfium() -> Result<&'static Pdfium, PdfError> {
     PDFIUM.get().expect("initialised above").as_ref().map_err(Clone::clone)
 }
 
+/// The loaded PDFium, for code that edits documents through its raw API
+/// (see [`crate::keep_text`]).
+pub(crate) fn instance() -> Result<&'static Pdfium, PdfError> {
+    pdfium()
+}
+
 fn open<'a>(pdfium: &'a Pdfium, bytes: &'a [u8]) -> Result<PdfDocument<'a>, PdfError> {
     pdfium.load_pdf_from_byte_slice(bytes, None).map_err(|e| match e {
         PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => PdfError::Encrypted,

@@ -628,3 +628,42 @@ fn copies_are_found_on_every_page() {
     assert_eq!(doc.matched_str(copies[0]), "Kp9xL2vQ7mZt");
     assert_eq!(doc.redaction_boxes_on(1, false).len(), 1);
 }
+
+/// "Keep text" (M8 spike): a value mid-line in a kerned TJ array with
+/// character spacing is removed from the file, the rest of the line stays
+/// selectable, and the text after it starts one space after the box, not
+/// at its original position (which would give away the value's width).
+#[test]
+fn keep_text_removes_only_the_value() {
+    init();
+    let value = "lia.ferri@example.org";
+    let stream = "BT /F1 12 Tf 1.2 Tc 72 700 Td [(Contatto ) -40 (lia.fe) 25 (rri@example.org) -30 ( ufficio Milano)] TJ ET\n\
+                  BT /F1 12 Tf 72 650 Td (Totale 150,50 EUR) Tj ET\n";
+    let original = page_with(stream);
+    let scan = first_scan(&original);
+    let start = scan.text.find(value).unwrap();
+    let boxes = ivred::document::layer_boxes(&scan.chars, &(start..start + value.len()));
+    let pages = [flatten::PageBoxes { boxes: boxes.clone(), size: (scan.image.width, scan.image.height) }];
+    let (out, report) = ivred::keep_text::keep_text(&original, &pages, 3.0, true).unwrap();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    let after = first_scan(&out);
+    let text: String = after.text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(!text.contains("lia.ferri") && !text.contains("example"), "{text}");
+    for kept in ["Contatto", "ufficioMilano", "Totale150,50EUR"] {
+        assert!(text.contains(kept), "{kept} missing from {text}");
+    }
+    // Nothing of the value anywhere in the file (verifier, no OCR needed).
+    let no_ocr = |_: &ivred::raster::Rgba, _| Err(OcrError::NoLanguage);
+    let r = verify::check_pdf(&out, &[verify::Needle::new(0, value)], &[], 1, no_ocr, |_| ()).unwrap();
+    assert!(r.findings.is_empty(), "{:?}", r.findings);
+    assert!(!out.windows(9).any(|w| w == b"lia.ferri" || w == b"example.o"));
+    // "ufficio" starts a fixed gap after the box, not where it was.
+    let x_of = |s: &pdf::PageScan, word: &str| {
+        let i = s.text.find(word).unwrap();
+        s.chars.iter().find(|(o, _)| *o == i).unwrap().1.x
+    };
+    let box_end = boxes.iter().map(|b| b.right()).fold(0.0, f32::max) + 3.0;
+    let (before, now) = (x_of(&scan, "ufficio"), x_of(&after, "ufficio"));
+    assert!((now - before).abs() > 0.05, "text after the box was not moved");
+    assert!(now > box_end && now < box_end + 15.0, "ufficio at {now}, box ends at {box_end}");
+}

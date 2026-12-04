@@ -4,7 +4,7 @@ Every PDF gets `<file>.truth.json` beside it:
 
   kind        "pdf"
   pdf_type    text | multipage | scanned | mixed | form | encrypted |
-              scan200 | scan300 | phonescan
+              scan200 | scan300 | phonescan | inline
   pages       [{"width", "height", "rotate"}]  (points; MediaBox size before rotation)
   conditions  how it was made (fonts, embedded/subset fonts, Form XObjects,
               character spacing, rotation, scan degradations...)
@@ -22,8 +22,12 @@ and degrade exactly like the image corpus (shrunk to fit the page).
 scan200/scan300/phonescan are realistic scans instead: each page is one
 full-page image of a document at 200 or 300 dpi (slight skew, noise, blur,
 JPEG), or a phone photo of a page (perspective, uneven light, 150-200 dpi).
+inline PDFs (for "keep text" export) put each secret in the middle of a
+line, with text after it, written as TJ arrays with kerning (also inside
+the secret), character and word spacing and horizontal scaling, in base-14
+and subset TrueType fonts, on rotated pages and inside a Form XObject.
 
-Usage:  python tools/gen_synth_pdf.py [out_dir] [--count N] [--seed S]
+Usage:  python tools/gen_synth_pdf.py [out_dir] [--count N] [--scans N] [--inline N] [--seed S]
 Default out_dir: test-data/synth-pdf  (git-ignored; never commit generated data)
 
 All data comes from Faker and random number generators; none of it belongs
@@ -198,6 +202,111 @@ class Builder:
             y -= 40
         self.cond("acroform")
 
+    def tj_line(self, x, y, font, size, parts, cs=0.0, ws=0.0, tz=100.0):
+        """Draws `parts` ([(text, secret or None)]) as one TJ array with random
+        kerning between glyphs, inside secrets too; records each secret's box
+        from the glyph advances, Tc, Tw, Tz and the kerning."""
+        rng, c, doc = self.rng, self.c, self.c._doc
+        c.setFont(font, size)  # registers the font on the page
+        text = "".join(t for t, _ in parts)
+        if font in BASE14:
+            chunks = [(doc.getInternalFontName(font), text.encode("cp1252", "replace"))]
+        else:
+            f = pdfmetrics.getFont(font)
+            split = f.splitString(text, doc)
+            if len(split) != 1:
+                return False
+            chunks = [(f.getSubsetInternalName(split[0][0], doc), split[0][1])]
+        name, data = chunks[0]
+        scale = tz / 100.0
+        items, pos, xcur = [], [], x
+        for i, ch in enumerate(text):
+            k = rng.choice([0, 0, 0, rng.randint(-60, 40)]) if i else 0
+            if k:
+                items.append(k)
+                xcur -= k / 1000.0 * size * scale
+            pos.append(xcur)
+            items.append(bytes([data[i]]))
+            adv = pdfmetrics.stringWidth(ch, font, size) + cs + (ws if ch == " " and font in BASE14 else 0.0)
+            xcur += adv * scale
+        # The TJ array: runs of bytes between kerning numbers.
+        out, run = [], b""
+        for it in items:
+            if isinstance(it, bytes):
+                run += it
+            else:
+                out.append(run)
+                out.append(it)
+                run = b""
+        out.append(run)
+        def lit(b):
+            return "(" + "".join(f"\\{c:03o}" for c in b) + ")"
+        arr = " ".join(lit(o) if isinstance(o, bytes) else str(o) for o in out)
+        c._code.append(f"BT {name} {size} Tf {cs} Tc {ws if font in BASE14 else 0} Tw {tz} Tz "
+                       f"1 0 0 1 {x} {y} Tm [{arr}] TJ ET")
+        ascent, descent = pdfmetrics.getAscentDescent(font, size)
+        start = 0
+        for t, sec in parts:
+            if sec:
+                end = start + len(t) - 1
+                x0 = pos[start]
+                x1 = pos[end] + pdfmetrics.stringWidth(text[end], font, size) * scale
+                cat, kind = sec
+                self.secret(t, cat, kind, [round(x0, 2), round(self.size[1] - (y + ascent), 2), round(x1 - x0, 2),
+                                           round(ascent - descent, 2)])
+            start += len(t)
+        return True
+
+    def inline_page(self):
+        rng = self.rng
+        if rng.random() < 0.25:
+            self.rotate = rng.choice([90, 180, 270])
+            self.cond(f"rotate:{self.rotate}")
+        w, h = self.size
+        x, y = 56, h - 80
+        self.cond("kerning")
+        while y > 72:
+            font = rng.choice(self.fonts)
+            size = rng.choice([9, 10, 11, 12])
+            cs = rng.choice([0, 0, 0.6, 1.2])
+            ws = rng.choice([0, 0, 2.5])
+            tz = rng.choice([100, 100, 90, 110])
+            if rng.random() < 0.3:
+                parts = [(self.secrets.filler()[:80], None)]
+            else:
+                cat, label, value = self.secrets.make()
+                after = rng.choice([" (verificato)", " come da contratto.", " - grazie", " ufficio Milano",
+                                    f" entro il {rng.randint(1, 28)}/{rng.randint(1, 12)}"])
+                parts = [(f"{label} ", None), (value, (cat, self.secrets.last_kind)), (after, None)]
+            if pdfmetrics.stringWidth("".join(t for t, _ in parts), font, size) * tz / 100 * 1.3 > w - 2 * x:
+                y -= size * 1.8
+                continue
+            if self.tj_line(x, y, font, size, parts, cs, ws, tz):
+                self.cond(f"font:{font}" + (":subset" if font not in BASE14 else ""))
+                for flag, on in (("charspace", cs), ("wordspace", ws), ("hscale", tz != 100)):
+                    if on:
+                        self.cond(flag)
+            y -= size * 1.8
+
+    def inline_xobject(self):
+        """A Form XObject with a secret mid-line (kerned), drawn on every page."""
+        cat, label, value = self.secrets.make()
+        kind = self.secrets.last_kind
+        c, (w, h) = self.c, self.size
+        c.beginForm("hdr")
+        start = len(self.truth["secrets"])
+        self.tj_line(56, h - 40, "Helvetica", 8, [(f"{label} ", None), (value, (cat, kind)), (" - riservato", None)])
+        boxed = self.truth["secrets"][start:]
+        del self.truth["secrets"][start:]
+        c.endForm()
+        self.cond("xobject")
+
+        def draw():
+            c.doForm("hdr")
+            for s in boxed:
+                self.truth["secrets"].append({**s, "page": self.page})
+        return draw
+
     def bytes(self):
         self.c.save()
         return self.buf.getvalue()
@@ -316,6 +425,13 @@ def make_pdf(i, pdf_type, rng, secrets, fonts):
     elif pdf_type == "form":
         b.form_page()
         b.end_page()
+    elif pdf_type == "inline":
+        header = b.inline_xobject() if rng.random() < 0.5 else None
+        for _ in range(rng.randint(1, 3)):
+            if header:
+                header()
+            b.inline_page()
+            b.end_page()
     data = b.bytes()
     truth = b.truth
     data = apply_rotation(data, truth["pages"])
@@ -469,6 +585,7 @@ def main():
     ap.add_argument("--count", type=int, default=60)
     ap.add_argument("--encrypted", type=int, default=2)
     ap.add_argument("--scans", type=int, default=18, help="realistic full-page scans (scan200/scan300/phonescan)")
+    ap.add_argument("--inline", type=int, default=20, help="secrets mid-line in kerned TJ arrays (keep text)")
     ap.add_argument("--seed", type=int, default=7)
     args = ap.parse_args()
 
@@ -505,6 +622,17 @@ def main():
         Path(str(path) + ".truth.json").write_text(json.dumps({"file": path.name, **truth}, indent=1), "utf-8")
         counts[kind] = counts.get(kind, 0) + 1
         n_secrets += len(truth["secrets"])
+    # Mid-line secrets for "keep text", also with their own random streams.
+    irng = random.Random(args.seed + 2000)
+    isecrets = Secrets(irng, args.seed + 2000)
+    for i in range(args.inline):
+        data, truth = make_pdf(i + 1, "inline", irng, isecrets, fonts)
+        path = out / f"inline_{i:03d}.pdf"
+        path.write_bytes(data)
+        Path(str(path) + ".truth.json").write_text(json.dumps({"file": path.name, **truth}, indent=1), "utf-8")
+        counts["inline"] = counts.get("inline", 0) + 1
+        n_secrets += len(truth["secrets"])
+        n_traps += len(truth["traps"])
     summary = ", ".join(f"{n} {t}" for t, n in sorted(counts.items()))
     print(f"wrote {sum(counts.values())} PDFs ({summary}) with {n_secrets} visible secrets and {n_traps} hidden "
           f"traps to {out}")
