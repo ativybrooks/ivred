@@ -26,6 +26,8 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Third-party notices up to date
+        run: python tools/gen_notices.py --check
       - name: Fetch PDFium (pinned, SHA-256 checked)
         shell: pwsh
         run: ./tools/fetch_pdfium.ps1
