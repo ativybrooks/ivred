@@ -23,4 +23,5 @@ pub mod raster;
 pub mod redact;
 pub mod store;
 pub mod text_io;
+pub mod tokens;
 pub mod verify;
