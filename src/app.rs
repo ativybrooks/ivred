@@ -2,7 +2,7 @@
 
 use crate::paint::{self, BoxState};
 use crate::style::{self, Look};
-use crate::widgets;
+use crate::widgets::{self, Kind};
 use eframe::egui::{
     self, Align, Color32, CursorIcon, FontId, Key, Layout, Modifiers, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
     StrokeKind, TextFormat, TextureHandle, TextureOptions, Vec2,
@@ -23,7 +23,7 @@ use ivred::raster::{self, PixelRect, Rgba};
 use ivred::redact::BLOCK;
 use ivred::store;
 use ivred::text_io::{self, FileKind};
-use ivred::tokens::{radius, size, space};
+use ivred::tokens::{icon, radius, size, space};
 use ivred::verify;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -716,35 +716,46 @@ impl IvredApp {
         };
         let mut close = false;
         let mut jump: Option<(usize, PixelRect)> = None;
-        let modal = egui::Modal::new(egui::Id::unique("blocked")).show(ctx, |ui| {
-            ui.set_max_width(size::DIALOG_WIDTH);
-            ui.heading(format!("{} item(s) still readable", blocked.findings.len()));
-            ui.label(format!(
-                "The {verb} was checked before it was {done}, and these ticked values can still be read in \
-                 it, so nothing was {done}. Cover each one with a box (they're outlined in red) and try again."
-            ));
-            ui.add_space(space::S);
-            ScrollArea::vertical().max_height(size::DIALOG_LIST_HEIGHT).show(ui, |ui| {
+        let n = blocked.findings.len();
+        let title = format!("{} still readable", count(n, "value is", "values are"));
+        let id = egui::Id::unique("ivred-blocked");
+        let ((), escape) = widgets::dialog(ctx, id, &title, size::DIALOG_WIDTH, |d| {
+            d.body(|ui| {
+                ui.add(
+                    egui::Label::new(format!(
+                        "The {verb} was checked before it was {done}, and these ticked values can still be read in \
+                         it, so nothing was {done}. Cover each one with a box (they're outlined in red) and try \
+                         again."
+                    ))
+                    .wrap(),
+                );
+                ui.add_space(space::S);
                 for f in &blocked.findings {
                     let Some(item) = doc.items.get(f.item) else { continue };
                     let rule =
                         self.registry.rules().iter().find(|r| r.id() == item.m.rule_id).map_or("", |r| r.label());
                     let page = doc.pdf().map(|_| format!(", page {}", f.page + 1)).unwrap_or_default();
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("{rule}: {}", item.m.masked)).monospace());
+                        ui.label(rule);
+                        ui.label(RichText::new(item.m.masked.as_str()).monospace());
                         ui.weak(format!("{}{page}", f.found_in.label()));
-                        if let Some(r) = f.rect
-                            && ui.small_button("Show").clicked()
-                        {
-                            jump = Some((f.page, r));
+                        if let Some(r) = f.rect {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if widgets::button(ui, None, "Show", Kind::Standard).clicked() {
+                                    jump = Some((f.page, r));
+                                }
+                            });
                         }
                     });
                 }
             });
-            ui.add_space(space::S);
-            close = ui.button("Close").clicked();
+            d.footer(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close = widgets::dialog_button(ui, "Close", Kind::Standard).clicked();
+                });
+            });
         });
-        if close || modal.should_close() || jump.is_some() {
+        if close || escape || jump.is_some() {
             self.blocked = None;
         }
         if let Some((page, r)) = jump {
@@ -1516,20 +1527,31 @@ impl IvredApp {
         }
     }
 
+    /// The folder named in My info and Settings as where they are saved.
+    /// The screenshot harness saves nothing, but shows a typical path.
+    fn shown_store_dir(&self) -> Option<PathBuf> {
+        #[cfg(feature = "harness")]
+        if self.shots.is_some() {
+            return Some(PathBuf::from(r"C:\Users\you\AppData\Roaming\ivred"));
+        }
+        self.store_dir.clone()
+    }
+
     /// The My info editor: the only place values are shown in full.
     fn my_info_window(&mut self, ctx: &egui::Context) {
         let p = self.look.palette;
         let Some(mut draft) = self.my_info_draft.take() else { return };
-        let mut open = true;
         let (mut save, mut cancel, mut delete_all) = (false, false, false);
         let mut remove = None;
         let (mut split, mut keep_whole) = (None, None);
-        egui::Window::new("My info")
-            .open(&mut open)
-            .resizable(true)
-            .collapsible(false)
-            .default_width(size::MY_INFO_WIDTH)
-            .show(ctx, |ui| {
+        let place = saved_in(
+            self.shown_store_dir().as_deref(),
+            "Your entries are",
+            ", encrypted for your Windows user (DPAPI)",
+        );
+        let id = egui::Id::unique("ivred-my-info");
+        let ((), escape) = widgets::dialog(ctx, id, "My info", size::MY_INFO_WIDTH, |d| {
+            d.body(|ui| {
                 ui.add(
                     egui::Label::new(
                         "Your own details (names, address, usernames, numbers). They are always found and redacted, \
@@ -1537,133 +1559,139 @@ impl IvredApp {
                     )
                     .wrap(),
                 );
-                let place = self.store_dir.as_ref().map_or_else(
-                    || "nowhere (no AppData folder)".to_string(),
-                    |d| d.join(store::MY_INFO_FILE).display().to_string(),
-                );
                 ui.add(
                     egui::Label::new(
                         RichText::new(format!(
-                            "Saved encrypted for your Windows user (DPAPI) in {place}. Values are shown in full only \
-                             in this window; everywhere else they are masked."
+                            "{place} Values are shown in full only here; everywhere else they are masked."
                         ))
                         .weak(),
                     )
                     .wrap(),
                 );
-                ui.separator();
+                ui.add_space(space::S);
                 if let Some(e) = &self.my_info_error {
                     ui.colored_label(p.critical, e);
                     ui.label("Delete everything to start a new list.");
-                } else {
-                    // Text pasted this frame: a single-line field joins its
-                    // lines with spaces, so keep it to split by line.
-                    let pasted: Option<zeroize::Zeroizing<String>> = ui.input(|i| {
-                        i.events.iter().find_map(|e| match e {
-                            egui::Event::Paste(t) => Some(zeroize::Zeroizing::new(t.clone())),
-                            _ => None,
-                        })
-                    });
-                    egui::ScrollArea::vertical().max_height(size::MY_INFO_LIST_HEIGHT).show(ui, |ui| {
-                        for (i, e) in draft.iter_mut().enumerate() {
-                            ui.push_id(i, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut *e.label)
-                                            .hint_text("Label (optional)")
-                                            .char_limit(myinfo::MAX_LABEL_LEN)
-                                            .desired_width(size::MY_INFO_LABEL_WIDTH),
-                                    );
-                                    let value = ui.add(
-                                        egui::TextEdit::singleline(&mut *e.value)
-                                            .hint_text("One value, e.g. Mario Rossi")
-                                            .char_limit(myinfo::MAX_VALUE_LEN)
-                                            .desired_width(size::MY_INFO_VALUE_WIDTH),
-                                    );
-                                    if value.changed()
-                                        && let Some(p) = &pasted
-                                        && let Some(v) = myinfo::mark_pasted_lines(&e.value, p)
-                                    {
-                                        e.value = v;
-                                    }
-                                    if ui.button("Delete").on_hover_text("Remove this entry").clicked() {
-                                        remove = Some(i);
-                                    }
-                                });
-                                match e.problem() {
-                                    Some(problem) if !e.value.is_empty() => {
-                                        ui.colored_label(p.caution, format!("Not searched: this value is {problem}."));
-                                    }
-                                    Some(_) => {}
-                                    None => {
-                                        let parts = myinfo::split_values(&e.value);
-                                        let kept = self.my_info_keep_whole.iter().any(|k| **k == *e.value);
-                                        if !parts.is_empty() && !kept {
-                                            ui.horizontal_wrapped(|ui| {
-                                                ui.colored_label(
-                                                    p.caution,
-                                                    format!(
-                                                        "This looks like {} values. Each entry is matched as a whole, \
-                                                         so put one value per entry.",
-                                                        parts.len()
-                                                    ),
-                                                );
-                                                if ui.button(format!("Split into {} entries", parts.len())).clicked() {
-                                                    split = Some(i);
-                                                }
-                                                if ui.button("Keep as one").clicked() {
-                                                    keep_whole = Some(i);
-                                                }
-                                            });
-                                        } else {
-                                            let examples = myinfo::match_examples(&e.value, 4);
-                                            let shown: Vec<&str> = examples.iter().map(|x| x.as_str()).collect();
-                                            let typos = myinfo::typos_allowed(
-                                                ivred::fold::normalize(e.value.trim()).0.chars().count(),
-                                            );
-                                            // Digits are never treated as typos.
-                                            let more = match typos {
-                                                _ if !e.value.chars().any(char::is_alphabetic) => String::new(),
-                                                0 => String::new(),
-                                                n => format!(
-                                                    " (also with up to {n} {})",
-                                                    plural(n as usize, "typo", "typos")
-                                                ),
-                                            };
-                                            ui.label(
-                                                RichText::new(format!("Matches: {}…{more}", shown.join(", ")))
-                                                    .weak()
-                                                    .small(),
-                                            );
-                                        }
-                                    }
-                                }
-                                ui.add_space(space::XS);
-                            });
-                        }
-                    });
-                    let room = draft.len() < myinfo::MAX_ENTRIES;
-                    if ui.add_enabled(room, egui::Button::new("+ Add entry")).clicked() {
-                        draft.push(Entry::default());
-                    }
+                    return;
                 }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    let editable = self.my_info_error.is_none();
-                    save = ui.add_enabled(editable, egui::Button::new("Save")).clicked();
-                    cancel = ui.button("Cancel").clicked();
-                    ui.add_space(space::XL);
-                    if self.confirm_delete_my_info {
-                        ui.colored_label(p.critical, "Delete every entry and the file?");
-                        delete_all = ui.button("Delete everything").clicked();
-                        if ui.button("Keep").clicked() {
-                            self.confirm_delete_my_info = false;
+                // Text pasted this frame: a single-line field joins its
+                // lines with spaces, so keep it to split by line.
+                let pasted: Option<zeroize::Zeroizing<String>> = ui.input(|i| {
+                    i.events.iter().find_map(|e| match e {
+                        egui::Event::Paste(t) => Some(zeroize::Zeroizing::new(t.clone())),
+                        _ => None,
+                    })
+                });
+                for (i, e) in draft.iter_mut().enumerate() {
+                    ui.push_id(i, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut *e.label)
+                                    .hint_text("Label (optional)")
+                                    .char_limit(myinfo::MAX_LABEL_LEN)
+                                    .desired_width(size::MY_INFO_LABEL_WIDTH),
+                            );
+                            let value = ui.add(
+                                egui::TextEdit::singleline(&mut *e.value)
+                                    .hint_text("One value, e.g. Mario Rossi")
+                                    .char_limit(myinfo::MAX_VALUE_LEN)
+                                    .desired_width(size::MY_INFO_VALUE_WIDTH),
+                            );
+                            if value.changed()
+                                && let Some(p) = &pasted
+                                && let Some(v) = myinfo::mark_pasted_lines(&e.value, p)
+                            {
+                                e.value = v;
+                            }
+                            if widgets::icon_button(ui, icon::DELETE, "Delete this entry").clicked() {
+                                remove = Some(i);
+                            }
+                        });
+                        match e.problem() {
+                            Some(problem) if !e.value.is_empty() => {
+                                ui.colored_label(p.caution, format!("Not searched: this value is {problem}."));
+                            }
+                            Some(_) => {}
+                            None => {
+                                let parts = myinfo::split_values(&e.value);
+                                let kept = self.my_info_keep_whole.iter().any(|k| **k == *e.value);
+                                if !parts.is_empty() && !kept {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.colored_label(
+                                            p.caution,
+                                            format!(
+                                                "This looks like {} values. Each entry is matched as a whole, so \
+                                                 put one value per entry.",
+                                                parts.len()
+                                            ),
+                                        );
+                                        let label = format!("Split into {} entries", parts.len());
+                                        if widgets::button(ui, None, &label, Kind::Standard).clicked() {
+                                            split = Some(i);
+                                        }
+                                        if widgets::button(ui, None, "Keep as one", Kind::Standard).clicked() {
+                                            keep_whole = Some(i);
+                                        }
+                                    });
+                                } else {
+                                    let examples = myinfo::match_examples(&e.value, 4);
+                                    let shown: Vec<&str> = examples.iter().map(|x| x.as_str()).collect();
+                                    let typos =
+                                        myinfo::typos_allowed(ivred::fold::normalize(e.value.trim()).0.chars().count());
+                                    // Digits are never treated as typos.
+                                    let more = match typos {
+                                        _ if !e.value.chars().any(char::is_alphabetic) => String::new(),
+                                        0 => String::new(),
+                                        n => format!(" (also with up to {})", count(n as usize, "typo", "typos")),
+                                    };
+                                    ui.label(
+                                        RichText::new(format!("Matches: {}…{more}", shown.join(", "))).weak().small(),
+                                    );
+                                }
+                            }
                         }
-                    } else if ui.button("Delete everything…").clicked() {
-                        self.confirm_delete_my_info = true;
+                        ui.add_space(space::XS);
+                    });
+                }
+                let room = draft.len() < myinfo::MAX_ENTRIES;
+                ui.add_enabled_ui(room, |ui| {
+                    if widgets::button(ui, Some(icon::ADD), "Add entry", Kind::Standard).clicked() {
+                        draft.push(Entry::default());
                     }
                 });
             });
+            d.footer(|ui| {
+                if self.confirm_delete_my_info {
+                    ui.colored_label(p.critical, "Delete every entry and the saved file?");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::dialog_button(ui, "Keep", Kind::Standard).clicked() {
+                            self.confirm_delete_my_info = false;
+                        }
+                        delete_all = widgets::dialog_button(ui, "Delete everything", Kind::Danger).clicked();
+                    });
+                    return;
+                }
+                if widgets::button(ui, None, "Delete everything…", Kind::DangerText).clicked() {
+                    self.confirm_delete_my_info = true;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    cancel = widgets::dialog_button(ui, "Cancel", Kind::Standard).clicked();
+                    let editable = self.my_info_error.is_none();
+                    save = ui
+                        .add_enabled_ui(editable, |ui| widgets::dialog_button(ui, "Save", Kind::Accent))
+                        .inner
+                        .clicked();
+                });
+            });
+        });
+        if escape {
+            // Escape first backs out of the delete question, then cancels.
+            if self.confirm_delete_my_info {
+                self.confirm_delete_my_info = false;
+            } else {
+                cancel = true;
+            }
+        }
         if let Some(i) = split {
             let parts = myinfo::split_values(&draft[i].value);
             myinfo::split_entry(&mut draft, i, &parts);
@@ -1676,7 +1704,7 @@ impl IvredApp {
             self.delete_my_info();
         } else if save {
             self.save_my_info(draft);
-        } else if open && !cancel {
+        } else if !cancel {
             self.my_info_draft = Some(draft);
         } else {
             self.confirm_delete_my_info = false;
@@ -1684,18 +1712,24 @@ impl IvredApp {
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.show_settings {
+            return;
+        }
         let p = self.look.palette;
-        let mut open = self.show_settings;
         let mut rescan = false;
-        // Taller than small windows: the content scrolls.
-        let max_height = ctx.content_rect().height() - 2.0 * space::XXL - size::DIALOG_FOOTER_HEIGHT - size::DIALOG_MARGIN;
-        egui::Window::new("Settings").open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
-            ScrollArea::vertical()
-                .max_height(max_height)
-                .min_scrolled_height(max_height)
-                .show(ui, |ui| self.settings_body(ui, &mut rescan, &p));
+        let mut close = false;
+        let id = egui::Id::unique("ivred-settings");
+        let ((), escape) = widgets::dialog(ctx, id, "Settings", size::DIALOG_WIDTH, |d| {
+            d.body(|ui| self.settings_body(ui, &mut rescan, &p));
+            d.footer(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close = widgets::dialog_button(ui, "Close", Kind::Standard).clicked();
+                });
+            });
         });
-        self.show_settings = open;
+        if close || escape {
+            self.show_settings = false;
+        }
         if !ctx.input(|i| i.pointer.any_down()) {
             self.save_settings();
         }
@@ -1707,71 +1741,75 @@ impl IvredApp {
     }
 
     fn settings_body(&mut self, ui: &mut egui::Ui, rescan: &mut bool, p: &ivred::tokens::Palette) {
-        {
-            ui.strong("Detection rules");
-            for rule in self.registry.rules() {
-                let on = self.enabled.entry(rule.id()).or_insert(true);
-                *rescan |= widgets::checkbox(ui, on, rule.label()).changed();
+        widgets::section(ui, "Detection rules", true);
+        // Two columns, so the whole dialog fits a small window.
+        let rules = self.registry.rules();
+        let half = rules.len().div_ceil(2);
+        egui::Grid::new("rules").num_columns(2).spacing([space::XL, 0.0]).show(ui, |ui| {
+            for row in 0..half {
+                for rule in [rules.get(row), rules.get(row + half)].into_iter().flatten() {
+                    let on = self.enabled.entry(rule.id()).or_insert(true);
+                    *rescan |= widgets::checkbox(ui, on, rule.label()).changed();
+                }
+                ui.end_row();
             }
-            ui.separator();
-            ui.strong("Boxes");
-            ui.add(egui::Slider::new(&mut self.padding, 0.0..=20.0).step_by(1.0).text("padding (px)"));
-            widgets::checkbox(ui, &mut self.hide_length, "Hide length").on_hover_text(
-                "Widen each box to a fixed step (about four characters), or to the end of the line when \
-                 nothing follows it, so the box width doesn't reveal how long the hidden text is. Boxes may \
-                 then cover some neighbouring text.",
-            );
-            ui.separator();
-            ui.strong("PDF export");
-            ui.horizontal(|ui| {
-                ui.label("Resolution:");
-                for dpi in flatten::DPIS {
-                    widgets::radio_value(ui, &mut self.pdf_export.dpi, dpi, format!("{dpi} dpi"));
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Pages:");
-                for images in [flatten::PageImages::Auto, flatten::PageImages::Jpeg, flatten::PageImages::Lossless] {
-                    widgets::radio_value(ui, &mut self.pdf_export.images, images, images.label());
-                }
-            });
-            ui.add(
-                egui::Label::new(
-                    RichText::new(
-                        "Each page is saved as an image, so text in the export can't be selected or searched, \
-                         and the file may be larger than the original.",
-                    )
-                    .weak(),
+        });
+        widgets::section(ui, "Boxes", false);
+        ui.horizontal(|ui| {
+            let label = ui.label("Padding around each box:");
+            ui.add(egui::DragValue::new(&mut self.padding).range(0.0..=store::MAX_PADDING).speed(0.1).suffix(" px"))
+                .labelled_by(label.id);
+        });
+        widgets::checkbox(ui, &mut self.hide_length, "Hide length").on_hover_text(
+            "Widen each box to a fixed step (about four characters), or to the end of the line when nothing \
+             follows it, so the box width doesn't reveal how long the hidden text is. Boxes may then cover some \
+             neighbouring text.",
+        );
+        widgets::section(ui, "PDF export", false);
+        ui.horizontal(|ui| {
+            ui.label("Resolution:");
+            for dpi in flatten::DPIS {
+                widgets::radio_value(ui, &mut self.pdf_export.dpi, dpi, format!("{dpi} dpi"));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Pages:");
+            for images in [flatten::PageImages::Auto, flatten::PageImages::Jpeg, flatten::PageImages::Lossless] {
+                widgets::radio_value(ui, &mut self.pdf_export.images, images, images.label());
+            }
+        });
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Each page is saved as an image, so text in the export can't be selected or searched, and the \
+                     file may be larger than the original.",
                 )
-                .wrap(),
-            );
-            ui.separator();
-            ui.strong("Privacy");
-            let hide = "Hide this window from screenshots and screen sharing";
-            if widgets::checkbox(ui, &mut self.capture_on, hide).changed() {
-                self.capture = platform::set_capture_protection(self.hwnd, self.capture_on);
-            }
-            let (color, text) = match self.capture {
-                CaptureProtection::Excluded => (p.success, "Active: the window is invisible to captures."),
-                CaptureProtection::Blackout => (
-                    p.caution,
-                    "Active (fallback): this Windows version is older than 10 2004, so captures show the window \
-                     as a black rectangle instead of hiding it.",
-                ),
-                CaptureProtection::Off => (p.caution, "Off: screenshots and screen sharing can see this window."),
-                CaptureProtection::Unavailable => (p.critical, "Not available: Windows refused capture protection."),
-            };
-            ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
-            ui.separator();
-            let note = match &self.store_dir {
-                Some(dir) => format!(
-                    "These options are saved in {}. File names and document contents never are.",
-                    dir.join(store::SETTINGS_FILE).display()
-                ),
-                None => "Settings can't be saved: Windows didn't say where the AppData folder is.".into(),
-            };
-            ui.add(egui::Label::new(RichText::new(note).weak()).wrap());
+                .weak(),
+            )
+            .wrap(),
+        );
+        widgets::section(ui, "Privacy", false);
+        let hide = "Hide this window from screenshots and screen sharing";
+        if widgets::checkbox(ui, &mut self.capture_on, hide).changed() {
+            self.capture = platform::set_capture_protection(self.hwnd, self.capture_on);
         }
+        let (color, text) = match self.capture {
+            CaptureProtection::Excluded => (p.success, "Active: the window is invisible to captures."),
+            CaptureProtection::Blackout => (
+                p.caution,
+                "Active (fallback): this Windows version is older than 10 2004, so captures show the window as a \
+                 black rectangle instead of hiding it.",
+            ),
+            CaptureProtection::Off => (p.caution, "Off: screenshots and screen sharing can see this window."),
+            CaptureProtection::Unavailable => (p.critical, "Not available: Windows refused capture protection."),
+        };
+        ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
+        ui.add_space(space::L);
+        let note = format!(
+            "{} File names and document contents never are.",
+            saved_in(self.shown_store_dir().as_deref(), "These settings are", "")
+        );
+        ui.add(egui::Label::new(RichText::new(note).weak()).wrap());
     }
 
     fn drop_overlay(&self, ctx: &egui::Context) {
@@ -1901,7 +1939,42 @@ impl eframe::App for IvredApp {
     }
 }
 
-/// `one` for 1, `many` otherwise ("1 entry", "3 entries").
+/// `one` for 1, `many` otherwise ("entry", "entries").
 fn plural(n: usize, one: &'static str, many: &'static str) -> &'static str {
     if n == 1 { one } else { many }
+}
+
+/// The number and the noun: "1 entry", "3 entries".
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// "<what> saved in <folder><how>.", or why nothing can be saved.
+fn saved_in(dir: Option<&Path>, what: &str, how: &str) -> String {
+    match dir {
+        Some(d) => format!("{what} saved in {}{how}.", d.display()),
+        None => format!("{what} not saved: Windows didn't say where the AppData folder is."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_use_the_singular_for_one() {
+        assert_eq!(count(0, "page", "pages"), "0 pages");
+        assert_eq!(count(1, "page", "pages"), "1 page");
+        assert_eq!(count(2, "manual box", "manual boxes"), "2 manual boxes");
+    }
+
+    #[test]
+    fn saved_in_names_the_real_folder() {
+        let dir = Path::new("D:/profiles/someone/ivred");
+        assert_eq!(
+            saved_in(Some(dir), "These settings are", ""),
+            "These settings are saved in D:/profiles/someone/ivred."
+        );
+        assert!(saved_in(None, "Your entries are", "").contains("not saved"));
+    }
 }

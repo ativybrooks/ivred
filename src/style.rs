@@ -257,7 +257,7 @@ fn build_style(p: &Palette, scale: f32) -> egui::Style {
     s.tooltip_width = 320.0;
     // Scroll bars take their own space and show whenever there is more to
     // see, rather than floating in only on hover.
-    s.scroll = egui::style::ScrollStyle::solid();
+    s.scroll = egui::style::ScrollStyle { foreground_color: true, ..egui::style::ScrollStyle::solid() };
 
     let v = &mut style.visuals;
     v.dark_mode = p.mode != ivred::tokens::Mode::Light;
