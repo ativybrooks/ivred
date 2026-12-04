@@ -335,8 +335,14 @@ fn file_data(bytes: &[u8]) -> Vec<Zeroizing<String>> {
         let Some(len) = find_bytes(&rest[body..], b"endstream") else { break };
         outside.extend_from_slice(&rest[..start]);
         let data = &rest[body..body + len];
+        // Image data is left to OCR. Embedded font programs hold glyph
+        // shapes, not text: folded, their binary data can "contain" a short
+        // value by chance.
         let image = find_bytes(dict, b"/Image").is_some();
-        if !image {
+        let font = [b"/Length1".as_slice(), b"Type1C", b"CIDFontType0C", b"/OpenType"]
+            .iter()
+            .any(|k| find_bytes(dict, k).is_some());
+        if !image && !font {
             match miniz_oxide::inflate::decompress_to_vec_zlib(data) {
                 Ok(plain) => out.push(latin1(&Zeroizing::new(plain))),
                 Err(_) => out.push(latin1(data)),
@@ -415,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn file_data_skips_image_streams_and_inflates_the_rest() {
+    fn file_data_skips_image_and_font_streams_and_inflates_the_rest() {
         let flate = miniz_oxide::deflate::compress_to_vec_zlib(b"BT (hunter2secret) Tj ET", 6);
         let mut pdf = b"%PDF-1.7\n1 0 obj << /Length 9 >>\nstream\n".to_vec();
         pdf.extend_from_slice(&flate);
@@ -428,5 +434,6 @@ mod tests {
         assert!(all.contains("hunter2secret"), "inflated content stream");
         assert!(all.contains("lia.ferri@example.org"), "bytes outside streams");
         assert!(!all.contains("hunter2image"), "image data is left to OCR");
+        assert!(!all.contains("hunter2glyph"), "font programs are skipped");
     }
 }
