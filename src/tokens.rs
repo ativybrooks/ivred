@@ -329,6 +329,10 @@ impl Palette {
             ("secondary text on bg", self.text_secondary, self.bg),
             ("secondary text on surface", self.text_secondary, self.surface),
             ("secondary text on alt surface", self.text_secondary, self.surface_alt),
+            ("text on alt surface", self.text, self.surface_alt),
+            ("caution on alt surface", self.caution, self.surface_alt),
+            ("critical on alt surface", self.critical, self.surface_alt),
+            ("success on alt surface", self.success, self.surface_alt),
             ("accent text on accent", self.accent_text, self.accent),
             ("button text on button", self.button_text, self.button),
             ("caution on its background", self.caution, self.caution_bg),
@@ -354,6 +358,8 @@ impl Palette {
             ("redacted text on paper", self.paper_redact, self.paper),
             ("control border on surface", self.control_stroke, self.surface),
             ("control border on bg", self.control_stroke, self.bg),
+            ("control border on alt surface", self.control_stroke, self.surface_alt),
+            ("accent on alt surface", self.accent, self.surface_alt),
             ("accent on surface", self.accent, self.surface),
             ("accent on selection", self.accent, self.selection),
             ("focus ring on bg", self.focus_outer, self.bg),
@@ -460,6 +466,13 @@ pub mod size {
     /// Selected-row accent bar.
     pub const SELECTION_BAR: (f32, f32) = (3.0, 16.0);
     pub const DIALOG_WIDTH: f32 = 540.0;
+    /// Settings: wide enough for a setting's text beside its control.
+    pub const SETTINGS_WIDTH: f32 = 640.0;
+    /// A number field in a setting row.
+    pub const NUMBER_WIDTH: f32 = 88.0;
+    /// A toggle switch's track.
+    pub const SWITCH_WIDTH: f32 = 40.0;
+    pub const SWITCH_HEIGHT: f32 = 20.0;
     /// Narrower than this, toolbar buttons show only their icons.
     /// Narrower than these, the band drops its note on Export, then the
     /// words after its counts (they move to the tooltips).

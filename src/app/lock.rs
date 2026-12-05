@@ -415,28 +415,35 @@ impl IvredApp {
     }
 
     /// The Settings switch and "Change password…" (in the Privacy section).
+    /// The password rows of the Privacy card in Settings.
     pub(super) fn password_settings(&mut self, ui: &mut egui::Ui) {
         let p = self.look.palette;
         let usable = self.my_info_error.is_none() && self.shown_store_dir().is_some();
         let mut on = self.protected();
-        let changed = ui
-            .add_enabled_ui(usable, |ui| widgets::checkbox(ui, &mut on, "Protect My info with a password"))
-            .inner
-            .changed();
+        let note = if self.protected() {
+            "IVRed asks for it when you open a document or My info, and locks My info again after 5 minutes unused."
+        } else {
+            "My info is encrypted for your Windows user. With a password, someone using your Windows account \
+             can't read it either."
+        };
+        let title = "Protect My info with a password";
+        let switch = widgets::switch_width(ui);
+        let changed = widgets::setting_row(ui, title, Some((note, p.text_secondary)), switch, |ui| {
+            ui.add_enabled_ui(usable, |ui| widgets::switch(ui, &mut on, title)).inner.changed()
+        });
         if changed {
             let action = if on { PasswordAction::Set } else { PasswordAction::Remove };
             self.password_form = Some(PasswordForm::new(action));
         }
-        let note = if self.protected() {
-            "IVRed asks for it when you open a document or My info, and locks My info again after 5 minutes unused."
-        } else {
-            "Off: My info is encrypted for your Windows user. With a password, someone using your Windows account \
-             can't read it either."
-        };
-        ui.add(egui::Label::new(RichText::new(note).color(p.text_secondary)).wrap());
         if self.protected() {
-            ui.add_space(space::S);
-            if widgets::button(ui, None, "Change password…", Kind::Standard).clicked() {
+            widgets::card_divider(ui);
+            let label = "Change password…";
+            let width = widgets::button_width(ui, None, label);
+            let about = "Pick a new password. My info is encrypted again with it.";
+            let change = widgets::setting_row(ui, "Password", Some((about, p.text_secondary)), width, |ui| {
+                widgets::button(ui, None, label, Kind::Standard).clicked()
+            });
+            if change {
                 self.password_form = Some(PasswordForm::new(PasswordAction::Change));
             }
         }
@@ -497,7 +504,7 @@ impl IvredApp {
                 }
                 if form.action != PasswordAction::Remove {
                     ui.add_space(space::S);
-                    widgets::info_bar(ui, Severity::Warning, None, FORGET, None, false);
+                    widgets::info_bar(ui, Severity::Warning, None, FORGET, &[], false);
                 }
             });
             d.footer(|ui| {
@@ -586,10 +593,10 @@ impl IvredApp {
             Severity::Warning,
             None,
             "My info wasn't searched: it's locked.",
-            Some("Unlock and search again"),
+            &["Unlock and search again"],
             false,
         );
-        if out.action {
+        if out.action.is_some() {
             self.ask_unlock(UnlockFor::SearchAgain);
         }
         ui.add_space(space::S);

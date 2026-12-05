@@ -68,6 +68,8 @@ pub enum Setup {
     Narrow,
     /// The keyboard shortcuts dialog.
     Shortcuts,
+    /// The My info editor with no entries.
+    MyInfoEmpty,
 }
 
 pub struct Shots {
@@ -138,6 +140,7 @@ impl Shots {
         }
         screens.push(("shortcuts", Setup::Shortcuts));
         screens.push(("myinfo", Setup::MyInfo));
+        screens.push(("myinfo-empty", Setup::MyInfoEmpty));
         screens.push(("settings", Setup::Settings));
         screens.push(("password", Setup::Password));
         screens.push(("protected", Setup::Protected));

@@ -434,6 +434,7 @@ impl IvredApp {
             Setup::Original => self.show_original = true,
             Setup::Narrow => self.fit_pending = Some(Fit::Page),
             Setup::Shortcuts => self.show_shortcuts = true,
+            Setup::MyInfoEmpty => self.my_info_draft = Some(Vec::new()),
             Setup::Protected => {
                 self.shots_protect();
                 self.show_settings = true;
@@ -1930,11 +1931,12 @@ impl IvredApp {
                         RichText::new(format!(
                             "{place} Values are shown in full only here; everywhere else they are masked."
                         ))
-                        .weak(),
+                        .text_style(egui::TextStyle::Name(style::CAPTION.into()))
+                        .color(p.text_secondary),
                     )
                     .wrap(),
                 );
-                ui.add_space(space::S);
+                ui.add_space(space::M);
                 if let Some(e) = &self.my_info_error {
                     ui.colored_label(p.critical, e);
                     ui.label("Delete everything to start a new list.");
@@ -1948,12 +1950,46 @@ impl IvredApp {
                         _ => None,
                     })
                 });
+                if draft.is_empty() {
+                    widgets::card(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(space::S);
+                            ui.label(
+                                RichText::new("No entries yet")
+                                    .text_style(egui::TextStyle::Name(style::BODY_STRONG.into())),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "Add your name, email addresses, phone numbers, address or usernames: one value \
+                                     per entry.",
+                                )
+                                .color(p.text_secondary),
+                            );
+                            ui.add_space(space::S);
+                        });
+                    });
+                    ui.add_space(space::M);
+                } else {
+                    // Column headings over the two fields.
+                    let caption = |t: &str| {
+                        RichText::new(t)
+                            .text_style(egui::TextStyle::Name(style::CAPTION.into()))
+                            .color(p.text_secondary)
+                    };
+                    ui.horizontal(|ui| {
+                        let start = ui.cursor().left();
+                        ui.label(caption("Label (optional)"));
+                        let to_value = start + size::MY_INFO_LABEL_WIDTH + ui.spacing().item_spacing.x;
+                        ui.add_space((to_value - ui.cursor().left()).max(0.0));
+                        ui.label(caption("Value"));
+                    });
+                }
                 for (i, e) in draft.iter_mut().enumerate() {
                     ui.push_id(i, |ui| {
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut *e.label)
-                                    .hint_text("Label (optional)")
+                                    .hint_text("e.g. Name")
                                     .char_limit(myinfo::MAX_LABEL_LEN)
                                     .desired_width(size::MY_INFO_LABEL_WIDTH),
                             );
@@ -1975,30 +2011,28 @@ impl IvredApp {
                         });
                         match e.problem() {
                             Some(problem) if !e.value.is_empty() => {
-                                ui.colored_label(p.caution, format!("Not searched: this value is {problem}."));
+                                let text = format!("Not searched: this value is {problem}.");
+                                widgets::info_bar(ui, Severity::Warning, None, &text, &[], false);
                             }
                             Some(_) => {}
                             None => {
                                 let parts = myinfo::split_values(&e.value);
                                 let kept = self.my_info_keep_whole.iter().any(|k| **k == *e.value);
                                 if !parts.is_empty() && !kept {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.colored_label(
-                                            p.caution,
-                                            format!(
-                                                "This looks like {} values. Each entry is matched as a whole, so \
-                                                 put one value per entry.",
-                                                parts.len()
-                                            ),
-                                        );
-                                        let label = format!("Split into {} entries", parts.len());
-                                        if widgets::button(ui, None, &label, Kind::Standard).clicked() {
-                                            split = Some(i);
-                                        }
-                                        if widgets::button(ui, None, "Keep as one", Kind::Standard).clicked() {
-                                            keep_whole = Some(i);
-                                        }
-                                    });
+                                    let text = format!(
+                                        "This looks like {} values. Each entry is matched as a whole, so put one \
+                                         value per entry.",
+                                        parts.len()
+                                    );
+                                    let label = format!("Split into {} entries", parts.len());
+                                    ui.add_space(space::XS);
+                                    let actions = [label.as_str(), "Keep as one"];
+                                    match widgets::info_bar(ui, Severity::Warning, None, &text, &actions, false).action
+                                    {
+                                        Some(0) => split = Some(i),
+                                        Some(_) => keep_whole = Some(i),
+                                        None => {}
+                                    }
                                 } else {
                                     let examples = myinfo::match_examples(&e.value, 4);
                                     let shown: Vec<&str> = examples.iter().map(|x| x.as_str()).collect();
@@ -2010,13 +2044,18 @@ impl IvredApp {
                                         0 => String::new(),
                                         n => format!(" (also with up to {})", count(n as usize, "typo", "typos")),
                                     };
-                                    ui.label(
-                                        RichText::new(format!("Matches: {}…{more}", shown.join(", "))).weak().small(),
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("Matches: {}…{more}", shown.join(", ")))
+                                                .text_style(egui::TextStyle::Name(style::CAPTION.into()))
+                                                .color(p.text_secondary),
+                                        )
+                                        .wrap(),
                                     );
                                 }
                             }
                         }
-                        ui.add_space(space::XS);
+                        ui.add_space(space::S);
                     });
                 }
                 let room = draft.len() < myinfo::MAX_ENTRIES;
@@ -2087,7 +2126,7 @@ impl IvredApp {
         let mut rescan = false;
         let mut close = false;
         let id = egui::Id::unique("ivred-settings");
-        let ((), escape) = widgets::dialog(ctx, id, "Settings", size::DIALOG_WIDTH, |d| {
+        let ((), escape) = widgets::dialog(ctx, id, "Settings", size::SETTINGS_WIDTH, |d| {
             d.body(|ui| self.settings_body(ui, &mut rescan, &p));
             d.footer(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2112,44 +2151,69 @@ impl IvredApp {
         }
     }
 
+    /// Settings as Windows 11 lays them out: sections of cards, each
+    /// setting's title and description beside its control.
     fn settings_body(&mut self, ui: &mut egui::Ui, rescan: &mut bool, p: &ivred::tokens::Palette) {
-        widgets::section(ui, "Detection rules", true);
-        // Two columns, so the whole dialog fits a small window.
-        let rules = self.registry.rules();
-        let half = rules.len().div_ceil(2);
-        egui::Grid::new("rules").num_columns(2).spacing([space::XL, 0.0]).show(ui, |ui| {
-            for row in 0..half {
-                for rule in [rules.get(row), rules.get(row + half)].into_iter().flatten() {
-                    let on = self.enabled.entry(rule.id()).or_insert(true);
-                    let tip = "Untick to stop looking for this in documents (the open one is searched again)";
-                    *rescan |= widgets::checkbox(ui, on, rule.label()).on_hover_text(tip).changed();
+        let secondary = p.text_secondary;
+        let switch = widgets::switch_width(ui);
+        ui.spacing_mut().item_spacing.y = space::S;
+
+        widgets::section(ui, "Detection", true);
+        widgets::card(ui, |ui| {
+            let about = "Untick one to stop looking for it. An open document is searched again.";
+            widgets::setting_row(ui, "What to look for", Some((about, secondary)), 0.0, |_| {});
+            ui.add_space(space::S);
+            // Two columns, so the whole dialog fits a small window.
+            let rules = self.registry.rules();
+            let half = rules.len().div_ceil(2);
+            egui::Grid::new("rules").num_columns(2).spacing([space::XL, space::XS]).show(ui, |ui| {
+                for row in 0..half {
+                    for rule in [rules.get(row), rules.get(row + half)].into_iter().flatten() {
+                        let on = self.enabled.entry(rule.id()).or_insert(true);
+                        let tip = "Untick to stop looking for this in documents (the open one is searched again)";
+                        *rescan |= widgets::checkbox(ui, on, rule.label()).on_hover_text(tip).changed();
+                    }
+                    ui.end_row();
                 }
-                ui.end_row();
-            }
+            });
         });
+
         widgets::section(ui, "Boxes", false);
-        ui.horizontal(|ui| {
-            let label = ui.label("Padding around each box:");
-            ui.add(egui::DragValue::new(&mut self.padding).range(0.0..=store::MAX_PADDING).speed(0.1).suffix(" px"))
-                .labelled_by(label.id);
+        widgets::card(ui, |ui| {
+            let about = "Extra space around each black box, in pixels of the document.";
+            widgets::setting_row(ui, "Padding around each box", Some((about, secondary)), size::NUMBER_WIDTH, |ui| {
+                ui.add_sized(
+                    Vec2::new(size::NUMBER_WIDTH, size::CONTROL_HEIGHT),
+                    egui::DragValue::new(&mut self.padding).range(0.0..=store::MAX_PADDING).speed(0.1).suffix(" px"),
+                )
+                .on_hover_text("Drag sideways or double-click to type")
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "Padding around each box"));
+            });
+            widgets::card_divider(ui);
+            let about = "Widens each box to a fixed step (about four characters), or to the end of the line, so \
+                         its width doesn't tell how long the hidden text is. Boxes may cover some neighbouring text.";
+            widgets::setting_row(ui, "Hide length", Some((about, secondary)), switch, |ui| {
+                widgets::switch(ui, &mut self.hide_length, "Hide length");
+            });
         });
-        widgets::checkbox(ui, &mut self.hide_length, "Hide length").on_hover_text(
-            "Widen each box to a fixed step (about four characters), or to the end of the line when nothing \
-             follows it, so the box width doesn't reveal how long the hidden text is. Boxes may then cover some \
-             neighbouring text.",
-        );
+
         widgets::section(ui, "PDF export", false);
-        ui.horizontal(|ui| {
-            ui.label("Resolution:");
-            for dpi in flatten::DPIS {
-                widgets::radio_value(ui, &mut self.pdf_export.dpi, dpi, format!("{dpi} dpi"));
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Pages:");
-            for images in [flatten::PageImages::Auto, flatten::PageImages::Jpeg, flatten::PageImages::Lossless] {
-                widgets::radio_value(ui, &mut self.pdf_export.images, images, images.label());
-            }
+        widgets::card(ui, |ui| {
+            let about = "Higher is sharper and makes larger files.";
+            widgets::setting_row(ui, "Resolution", Some((about, secondary)), 0.0, |_| {});
+            ui.horizontal(|ui| {
+                for dpi in flatten::DPIS {
+                    widgets::radio_value(ui, &mut self.pdf_export.dpi, dpi, format!("{dpi} dpi"));
+                }
+            });
+            widgets::card_divider(ui);
+            let about = "Smaller per page stores text pages losslessly and scans or photos as JPEG.";
+            widgets::setting_row(ui, "Page images", Some((about, secondary)), 0.0, |_| {});
+            ui.horizontal(|ui| {
+                for images in [flatten::PageImages::Auto, flatten::PageImages::Jpeg, flatten::PageImages::Lossless] {
+                    widgets::radio_value(ui, &mut self.pdf_export.images, images, images.label());
+                }
+            });
         });
         ui.add(
             egui::Label::new(
@@ -2157,39 +2221,49 @@ impl IvredApp {
                     "Each page is saved as an image, so text in the export can't be selected or searched, and the \
                      file may be larger than the original.",
                 )
-                .weak(),
+                .text_style(egui::TextStyle::Name(style::CAPTION.into()))
+                .color(secondary),
             )
             .wrap(),
         );
+
         widgets::section(ui, "Privacy", false);
-        let hide = "Hide this window from screenshots and screen sharing";
-        let tip = "Screenshots, recordings and screen sharing see nothing where this window is";
-        if widgets::checkbox(ui, &mut self.capture_on, hide).on_hover_text(tip).changed() {
-            self.capture = platform::set_capture_protection(self.hwnd, self.capture_on);
-        }
-        let (color, text) = match self.capture {
-            CaptureProtection::Excluded => (p.success, "Active: the window is invisible to captures."),
-            CaptureProtection::Blackout => (
-                p.caution,
-                "Active (fallback): this Windows version is older than 10 2004, so captures show the window as a \
-                 black rectangle instead of hiding it.",
-            ),
-            CaptureProtection::Off => (p.caution, "Off: screenshots and screen sharing can see this window."),
-            CaptureProtection::Unavailable => (p.critical, "Not available: Windows refused capture protection."),
-        };
-        ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
-        ui.add_space(space::M);
-        self.password_settings(ui);
+        widgets::card(ui, |ui| {
+            let (color, status) = match self.capture {
+                CaptureProtection::Excluded => (p.success, "On: screenshots and screen sharing don't see this window."),
+                CaptureProtection::Blackout => (
+                    p.caution,
+                    "On (fallback): this Windows version is older than 10 2004, so captures show the window as a \
+                     black rectangle instead of hiding it.",
+                ),
+                CaptureProtection::Off => (p.caution, "Off: screenshots and screen sharing can see this window."),
+                CaptureProtection::Unavailable => (p.critical, "Not available: Windows refused capture protection."),
+            };
+            let title = "Hide this window from screenshots and screen sharing";
+            let changed = widgets::setting_row(ui, title, Some((status, color)), switch, |ui| {
+                widgets::switch(ui, &mut self.capture_on, title).changed()
+            });
+            if changed {
+                self.capture = platform::set_capture_protection(self.hwnd, self.capture_on);
+            }
+            widgets::card_divider(ui);
+            self.password_settings(ui);
+        });
         #[cfg(feature = "harness")]
         if self.shots_scroll {
             ui.scroll_to_cursor(Some(Align::Max));
         }
-        ui.add_space(space::L);
+        ui.add_space(space::S);
         let note = format!(
             "{} File names and document contents never are.",
             saved_in(self.shown_store_dir().as_deref(), "These settings are", "")
         );
-        ui.add(egui::Label::new(RichText::new(note).weak()).wrap());
+        ui.add(
+            egui::Label::new(
+                RichText::new(note).text_style(egui::TextStyle::Name(style::CAPTION.into())).color(secondary),
+            )
+            .wrap(),
+        );
     }
 
     /// Over an open document, a file dragged onto the window shows the
@@ -2285,7 +2359,7 @@ impl IvredApp {
             if i > 0 {
                 ui.add_space(space::XS);
             }
-            let out = widgets::info_bar(ui, n.severity, n.title.as_deref(), &n.message, None, n.dismiss.is_some());
+            let out = widgets::info_bar(ui, n.severity, n.title.as_deref(), &n.message, &[], n.dismiss.is_some());
             match n.dismiss {
                 Some(Dismiss::Error) if out.closed => self.error = None,
                 Some(Dismiss::Info) if out.closed => self.info = None,

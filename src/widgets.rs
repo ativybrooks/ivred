@@ -172,6 +172,119 @@ fn make_button(ui: &mut Ui, glyph: Option<char>, label: Option<&str>, name: &str
     out.response
 }
 
+/// A toggle switch (WinUI ToggleSwitch): "On" or "Off", then the track,
+/// accent-filled with a light knob on the right when on. `name` is what
+/// screen readers announce; the setting's title is beside it.
+pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
+    let p = style::palette(ui.ctx());
+    let font = TextStyle::Body.resolve(ui.style());
+    let word = |s: &str| ui.painter().layout_no_wrap(s.into(), font.clone(), p.text).size().x;
+    let words = word("Off").max(word("On"));
+    let gap = space::M;
+    let size = Vec2::new(words + gap + size::SWITCH_WIDTH, size::CONTROL_HEIGHT);
+    let (rect, mut r) = ui.allocate_exact_size(size, egui::Sense::click());
+    if r.clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    let enabled = ui.is_enabled();
+    r.widget_info(|| WidgetInfo::selected(Role::Switch, enabled, *on, name));
+    let t = ui.ctx().animate_bool_responsive(r.id, *on);
+    let text_color = if enabled { p.text } else { p.text_disabled };
+    let painter = ui.painter();
+    painter.text(
+        Pos2::new(rect.left(), rect.center().y),
+        Align2::LEFT_CENTER,
+        if *on { "On" } else { "Off" },
+        font,
+        text_color,
+    );
+    let track = Rect::from_min_size(
+        Pos2::new(rect.right() - size::SWITCH_WIDTH, rect.center().y - size::SWITCH_HEIGHT / 2.0),
+        Vec2::new(size::SWITCH_WIDTH, size::SWITCH_HEIGHT),
+    );
+    let half = size::SWITCH_HEIGHT / 2.0;
+    let (fill, stroke, knob) = match (enabled, *on) {
+        (false, _) => (Color32::TRANSPARENT, p.text_disabled, p.text_disabled),
+        (true, true) => (if r.hovered() { p.accent_hover } else { p.accent }, Color32::TRANSPARENT, p.accent_text),
+        (true, false) => {
+            (if r.hovered() { p.surface_hover } else { Color32::TRANSPARENT }, p.control_stroke, p.text_secondary)
+        }
+    };
+    painter.rect(track, half, fill, Stroke::new(1.0, stroke), StrokeKind::Inside);
+    // The knob grows a little under the pointer, like WinUI's.
+    let radius = if r.hovered() && enabled { 7.0 } else { 6.0 };
+    let x = egui::lerp((track.left() + half)..=(track.right() - half), t);
+    painter.circle_filled(Pos2::new(x, track.center().y), radius, knob);
+    r
+}
+
+/// A settings card: the alt surface with a border, holding setting rows.
+pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let p = style::palette(ui.ctx());
+    Frame::new()
+        .fill(p.surface_alt)
+        .stroke(Stroke::new(1.0, p.stroke))
+        .corner_radius(radius::CONTROL)
+        .inner_margin(Margin::symmetric(space::L as i8, space::M as i8))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            add(ui)
+        })
+        .inner
+}
+
+/// A line between the rows of a card.
+pub fn card_divider(ui: &mut Ui) {
+    let p = style::palette(ui.ctx());
+    ui.add_space(space::S);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, p.stroke));
+    ui.add_space(space::S);
+}
+
+/// One setting: its title and description on the left, wrapped short of
+/// the control (`control_width` wide) drawn at the right, both centred on
+/// the row. The description has its colour: secondary text, or a status's.
+pub fn setting_row<R>(
+    ui: &mut Ui,
+    title: &str,
+    description: Option<(&str, Color32)>,
+    control_width: f32,
+    control: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let p = style::palette(ui.ctx());
+    let gap = space::L;
+    let width = ui.available_width();
+    let text_width = (width - control_width - gap).max(size::CONTROL_HEIGHT);
+    let title = ui.painter().layout(title.to_owned(), TextStyle::Body.resolve(ui.style()), p.text, text_width);
+    let caption = style::font(ui, style::CAPTION);
+    let description = description.map(|(d, color)| ui.painter().layout(d.to_owned(), caption, color, text_width));
+    let text_height = title.size().y + description.as_ref().map_or(0.0, |d| space::XS + d.size().y);
+    let height = text_height.max(size::CONTROL_HEIGHT);
+    ui.allocate_ui_with_layout(Vec2::new(width, height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_size(Vec2::new(width, height));
+        ui.allocate_ui_with_layout(Vec2::new(text_width, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_min_size(Vec2::new(text_width, height));
+            ui.spacing_mut().item_spacing.y = space::XS;
+            ui.add_space((height - text_height) / 2.0);
+            ui.label(title);
+            if let Some(d) = description {
+                ui.label(d);
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control).inner
+    })
+    .inner
+}
+
+/// The width a [`switch`] takes.
+pub fn switch_width(ui: &Ui) -> f32 {
+    let font = TextStyle::Body.resolve(ui.style());
+    let word = |s: &str| ui.painter().layout_no_wrap(s.into(), font.clone(), Color32::WHITE).size().x;
+    word("Off").max(word("On")) + space::M + size::SWITCH_WIDTH
+}
+
 /// A heading inside a dialog or panel (body strong), with space above
 /// unless it is the first thing.
 pub fn section(ui: &mut Ui, title: &str, first: bool) {
@@ -303,7 +416,8 @@ pub enum Severity {
 /// What the user did with an info bar.
 #[derive(Default)]
 pub struct InfoBarOut {
-    pub action: bool,
+    /// Which action button was clicked.
+    pub action: Option<usize>,
     pub closed: bool,
 }
 
@@ -316,7 +430,7 @@ pub fn info_bar(
     severity: Severity,
     title: Option<&str>,
     message: &str,
-    action: Option<&str>,
+    actions: &[&str],
     closable: bool,
 ) -> InfoBarOut {
     let p = style::palette(ui.ctx());
@@ -334,12 +448,12 @@ pub fn info_bar(
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let gap = ui.spacing().item_spacing.x;
-            let action_width = action.map_or(0.0, |l| button_width(ui, None, l) + gap);
+            let action_width: f32 = actions.iter().map(|l| button_width(ui, None, l) + gap).sum();
             let close_width = if closable { size::CONTROL_HEIGHT + gap } else { 0.0 };
             let icon_width = text::ICON + space::XS + gap;
             // In a narrow place (the Marks panel) the action goes under the
             // message, so the message keeps a readable width.
-            let stacked = action.is_some() && ui.available_width() - icon_width - action_width - close_width < 240.0;
+            let stacked = !actions.is_empty() && ui.available_width() - icon_width - action_width - close_width < 240.0;
             let reserve = close_width + if stacked { 0.0 } else { action_width };
             let mut job = egui::text::LayoutJob::default();
             let body =
@@ -367,17 +481,28 @@ pub fn info_bar(
                 ui.allocate_ui_with_layout(Vec2::new(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.add_space(pad);
                     ui.add(egui::Label::new(job).wrap());
-                    if stacked && let Some(label) = action {
+                    if stacked {
                         ui.add_space(space::S);
-                        out.action = button(ui, None, label, Kind::Standard).clicked();
+                        ui.horizontal_wrapped(|ui| {
+                            for (i, label) in actions.iter().enumerate() {
+                                if button(ui, None, label, Kind::Standard).clicked() {
+                                    out.action = Some(i);
+                                }
+                            }
+                        });
                     }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                     if closable {
                         out.closed = icon_button_flat(ui, icon::CLOSE, "Close").clicked();
                     }
-                    if !stacked && let Some(label) = action {
-                        out.action = button(ui, None, label, Kind::Standard).clicked();
+                    if !stacked {
+                        // Right to left: the last action goes rightmost.
+                        for (i, label) in actions.iter().enumerate().rev() {
+                            if button(ui, None, label, Kind::Standard).clicked() {
+                                out.action = Some(i);
+                            }
+                        }
                     }
                 });
             });
