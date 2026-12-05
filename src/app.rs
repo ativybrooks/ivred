@@ -196,6 +196,9 @@ pub struct IvredApp {
     /// Screenshots: Settings scrolled to the end.
     #[cfg(feature = "harness")]
     shots_scroll: bool,
+    /// Screenshots: show the Caps Lock warning.
+    #[cfg(feature = "harness")]
+    shots_caps: bool,
 }
 
 /// How to size the page when a document opens or Fit is pressed.
@@ -283,6 +286,8 @@ impl IvredApp {
             shots_export_tx: None,
             #[cfg(feature = "harness")]
             shots_scroll: false,
+            #[cfg(feature = "harness")]
+            shots_caps: false,
         }
     }
 
@@ -314,6 +319,7 @@ impl IvredApp {
         self.confirm_output = None;
         self.shots_unlock();
         self.shots_scroll = false;
+        self.shots_caps = false;
         self.shots_drop = false;
         self.error = None;
         self.info = None;
@@ -393,6 +399,7 @@ impl IvredApp {
             Setup::Unlock(path) => {
                 self.shots_lock();
                 self.open_path(ctx, &path);
+                self.shots_caps = true;
             }
             Setup::Skipped(path) => {
                 self.shots_lock();
@@ -406,7 +413,7 @@ impl IvredApp {
             }
             Setup::Password => {
                 self.show_settings = true;
-                self.password_form = Some(PasswordForm::new(lock::PasswordAction::Set));
+                self.password_form = Some(PasswordForm::shots());
             }
         }
     }

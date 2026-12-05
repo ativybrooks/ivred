@@ -68,6 +68,11 @@ pub fn unprotect(sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
     imp::unprotect(sealed)
 }
 
+/// Whether Caps Lock is on, for the warning under password fields.
+pub fn caps_lock_on() -> bool {
+    imp::caps_lock_on()
+}
+
 /// Fills `buf` with cryptographically secure random bytes from the OS.
 pub fn random(buf: &mut [u8]) -> Result<(), String> {
     imp::random(buf)

@@ -8,12 +8,13 @@
 //! only until My info has gone unused for [`AUTO_LOCK`].
 
 use super::IvredApp;
+use crate::style;
 use crate::widgets::{self, Kind, Severity};
-use eframe::egui::{self, Align, Key as EguiKey, Layout, RichText};
+use eframe::egui::{self, Align, Key as EguiKey, Layout, Margin, Pos2, Rect, RichText, Role, Sense, Vec2, WidgetInfo};
 use ivred::detect::Registry;
 use ivred::password::{self, Cost, Key, OpenError, Sealed};
 use ivred::store::{self, MyInfoFile};
-use ivred::tokens::{size, space};
+use ivred::tokens::{icon, radius, size, space, text};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -80,6 +81,25 @@ impl PasswordForm {
     pub fn new(action: PasswordAction) -> Self {
         Self { action, current: field(), new: field(), again: field(), error: None, focus: true }
     }
+
+    /// Screenshots: a new password typed twice, differently.
+    #[cfg(feature = "harness")]
+    pub fn shots() -> Self {
+        let mut form = Self::new(PasswordAction::Set);
+        form.new.push_str("fake-password-1");
+        form.again.push_str("fake-password");
+        form.focus = false;
+        form
+    }
+
+    /// Everything filled in: the main button is enabled (the current
+    /// password is checked when it is pressed).
+    fn ready(&self) -> bool {
+        let current = self.action == PasswordAction::Set || !self.current.is_empty();
+        let new = self.action == PasswordAction::Remove
+            || (self.new.chars().count() >= password::MIN_CHARS && *self.new == *self.again);
+        current && new
+    }
 }
 
 /// A password field's text, with room for the longest password, so typing
@@ -93,20 +113,63 @@ const NEW: &str = "ivred-password-new";
 const AGAIN: &str = "ivred-password-again";
 const UNLOCK: &str = "ivred-password-unlock";
 
-/// A labelled password field. Returns its response.
-fn password_field(ui: &mut egui::Ui, id: &str, label: &str, text: &mut String, focus: bool) -> egui::Response {
+/// A labelled password field like Windows' own: a button at its right end
+/// shows or hides the password, and "Caps Lock is on" shows under it
+/// while it has focus. `hint` is a line under the field. Returns the
+/// field's response.
+fn password_field(
+    ui: &mut egui::Ui,
+    id: &str,
+    label: &str,
+    secret: &mut String,
+    focus: bool,
+    caps: bool,
+    hint: Option<&str>,
+) -> egui::Response {
+    let p = style::palette(ui.ctx());
+    let id = egui::Id::unique(id);
+    let reveal_id = id.with("reveal");
+    let shown = ui.data(|d| d.get_temp::<bool>(reveal_id)).unwrap_or(false);
     let label = ui.label(label);
+    // Room at the right for the button, so text never runs under it.
+    let margin = Margin { left: 4, right: size::CONTROL_HEIGHT as i8, top: 2, bottom: 2 };
     let r = ui
         .add(
-            egui::TextEdit::singleline(text)
-                .id(egui::Id::unique(id))
-                .password(true)
+            egui::TextEdit::singleline(secret)
+                .id(id)
+                .password(!shown)
                 .char_limit(password::MAX_CHARS)
-                .desired_width(f32::INFINITY),
+                .desired_width(f32::INFINITY)
+                .margin(margin),
         )
         .labelled_by(label.id);
+    let side = r.rect.height();
+    let rect = Rect::from_min_size(Pos2::new(r.rect.right() - side, r.rect.top()), Vec2::splat(side)).shrink(3.0);
+    let name = if shown { "Hide password" } else { "Show password" };
+    let eye = ui.interact(rect, id.with("eye"), Sense::click());
+    if eye.hovered() {
+        ui.painter().rect_filled(rect, radius::CONTROL, p.surface_hover);
+    }
+    let glyph = if shown { icon::HIDE } else { icon::REVEAL };
+    let font = style::icon_font(ui.ctx(), text::ICON);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, font, p.text_secondary);
+    eye.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    if eye.on_hover_text(name).clicked() {
+        ui.data_mut(|d| d.insert_temp(reveal_id, !shown));
+        r.request_focus();
+    }
     if focus {
         r.request_focus();
+    }
+    if let Some(hint) = hint {
+        ui.label(RichText::new(hint).color(p.text_secondary).small());
+    }
+    if caps && r.has_focus() {
+        ui.horizontal(|ui| {
+            let font = style::icon_font(ui.ctx(), text::ICON);
+            ui.label(RichText::new(icon::WARNING.to_string()).font(font).color(p.caution));
+            ui.label(RichText::new("Caps Lock is on.").color(p.caution));
+        });
     }
     ui.add_space(space::S);
     r
@@ -122,12 +185,23 @@ fn submitted(ui: &egui::Ui, field: &egui::Response) -> bool {
 fn forget_fields(ctx: &egui::Context) {
     ctx.data_mut(|d| {
         for id in [CURRENT, NEW, AGAIN, UNLOCK] {
-            d.remove::<egui::text_edit::TextEditState>(egui::Id::unique(id));
+            let id = egui::Id::unique(id);
+            d.remove::<egui::text_edit::TextEditState>(id);
+            d.remove::<bool>(id.with("reveal"));
         }
     });
 }
 
 impl IvredApp {
+    /// Caps Lock, for the warning under password fields.
+    fn caps_lock(&self) -> bool {
+        #[cfg(feature = "harness")]
+        if self.shots_caps {
+            return true;
+        }
+        ivred::platform::caps_lock_on()
+    }
+
     pub(super) fn protected(&self) -> bool {
         !matches!(self.lock, Lock::Off)
     }
@@ -234,6 +308,7 @@ impl IvredApp {
     pub(super) fn unlock_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut prompt) = self.unlock.take() else { return };
         let p = self.look.palette;
+        let caps = self.caps_lock();
         let (mut unlock, mut other, mut delete_all) = (false, false, false);
         let text = match prompt.why {
             UnlockFor::Document | UnlockFor::SearchAgain => {
@@ -250,9 +325,9 @@ impl IvredApp {
             d.body(|ui| {
                 ui.add(egui::Label::new(text).wrap());
                 ui.add_space(space::M);
-                let field = password_field(ui, UNLOCK, "Password", &mut prompt.password, prompt.focus);
+                let field = password_field(ui, UNLOCK, "Password", &mut prompt.password, prompt.focus, caps, None);
                 prompt.focus = false;
-                unlock |= submitted(ui, &field);
+                unlock |= submitted(ui, &field) && !prompt.password.is_empty();
                 if let Some(e) = prompt.error {
                     ui.colored_label(p.critical, e);
                     ui.add_space(space::S);
@@ -285,7 +360,11 @@ impl IvredApp {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     other = widgets::dialog_button(ui, None, other_label, Kind::Standard).clicked();
-                    unlock |= widgets::dialog_button(ui, None, "Unlock", Kind::Accent).clicked();
+                    let ready = !prompt.password.is_empty();
+                    unlock |= ui
+                        .add_enabled_ui(ready, |ui| widgets::dialog_button(ui, None, "Unlock", Kind::Accent))
+                        .inner
+                        .clicked();
                 });
             });
         });
@@ -366,6 +445,7 @@ impl IvredApp {
     pub(super) fn password_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.password_form.take() else { return };
         let p = self.look.palette;
+        let caps = self.caps_lock();
         let (mut ok, mut cancel) = (false, false);
         let (title, button) = match form.action {
             PasswordAction::Set => ("Protect My info with a password", "Turn on"),
@@ -385,22 +465,31 @@ impl IvredApp {
                 ui.add(egui::Label::new(text).wrap());
                 ui.add_space(space::M);
                 let mut focus = std::mem::take(&mut form.focus);
-                let mut last = None;
+                let mut fields = Vec::new();
                 if form.action != PasswordAction::Set {
-                    let r = password_field(ui, CURRENT, "Current password", &mut form.current, focus);
+                    fields.push(password_field(ui, CURRENT, "Current password", &mut form.current, focus, caps, None));
                     focus = false;
-                    last = Some(r);
                 }
                 if form.action != PasswordAction::Remove {
                     let (new, again) = match form.action {
                         PasswordAction::Set => ("Password", "Confirm password"),
                         _ => ("New password", "Confirm new password"),
                     };
-                    let hint = format!("At least {} characters", password::MIN_CHARS);
-                    password_field(ui, NEW, new, &mut form.new, focus).on_hover_text(hint);
-                    last = Some(password_field(ui, AGAIN, again, &mut form.again, false));
+                    let hint = format!("At least {} characters.", password::MIN_CHARS);
+                    fields.push(password_field(ui, NEW, new, &mut form.new, focus, caps, Some(&hint)));
+                    let mismatch = !form.again.is_empty() && *form.new != *form.again;
+                    let hint = mismatch.then_some("The passwords don't match.");
+                    fields.push(password_field(ui, AGAIN, again, &mut form.again, false, caps, hint));
                 }
-                ok |= last.is_some_and(|r| submitted(ui, &r));
+                // Enter submits when the form is complete, else goes on to
+                // the next field.
+                if let Some(i) = fields.iter().position(|r| submitted(ui, r)) {
+                    if form.ready() {
+                        ok = true;
+                    } else if let Some(next) = fields.get(i + 1) {
+                        next.request_focus();
+                    }
+                }
                 if let Some(e) = &form.error {
                     ui.colored_label(p.critical, e);
                     ui.add_space(space::S);
@@ -413,7 +502,10 @@ impl IvredApp {
             d.footer(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     cancel = widgets::dialog_button(ui, None, "Cancel", Kind::Standard).clicked();
-                    ok |= widgets::dialog_button(ui, None, button, Kind::Accent).clicked();
+                    ok |= ui
+                        .add_enabled_ui(form.ready(), |ui| widgets::dialog_button(ui, None, button, Kind::Accent))
+                        .inner
+                        .clicked();
                 });
             });
         });
@@ -533,5 +625,35 @@ impl IvredApp {
             self.my_info = crate::shots::fake_my_info();
             self.registry = Registry::with_my_info(&self.my_info);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form(action: PasswordAction, current: &str, new: &str, again: &str) -> PasswordForm {
+        let mut f = PasswordForm::new(action);
+        f.current.push_str(current);
+        f.new.push_str(new);
+        f.again.push_str(again);
+        f
+    }
+
+    /// The main button stays disabled until the form is complete.
+    #[test]
+    fn password_forms_are_ready_only_when_complete() {
+        use PasswordAction::*;
+        assert!(!form(Set, "", "", "").ready());
+        assert!(!form(Set, "", "fake-pass-1", "").ready(), "not confirmed");
+        assert!(!form(Set, "", "fake-pass-1", "fake-pass-2").ready(), "different");
+        assert!(!form(Set, "", "short", "short").ready(), "under 8 characters");
+        assert!(form(Set, "", "fake-pass-1", "fake-pass-1").ready());
+        assert!(!form(Change, "", "fake-pass-1", "fake-pass-1").ready(), "no current password");
+        assert!(form(Change, "old-pass", "fake-pass-1", "fake-pass-1").ready());
+        assert!(!form(Remove, "", "", "").ready());
+        assert!(form(Remove, "old-pass", "", "").ready());
+        // Characters, not bytes: eight accented letters are enough.
+        assert!(form(Set, "", "àèìòùàèì", "àèìòùàèì").ready());
     }
 }

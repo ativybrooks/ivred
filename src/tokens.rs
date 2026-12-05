@@ -508,4 +508,8 @@ pub mod icon {
     pub const DOWNLOAD: char = '\u{E896}';
     pub const COMPLETED: char = '\u{E930}';
     pub const CLOSE: char = '\u{E711}';
+    /// Show a password ("RedEye").
+    pub const REVEAL: char = '\u{E7B3}';
+    /// Hide it again.
+    pub const HIDE: char = '\u{ED1A}';
 }
