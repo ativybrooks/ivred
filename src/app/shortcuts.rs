@@ -31,6 +31,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         "Viewing",
         &[
             ("Hold Space", "See the original, without boxes (when no list or button has focus)"),
+            ("Ctrl+H", "Show the original until pressed again (also the Show original button)"),
             ("Ctrl+plus or Ctrl+minus", "Zoom in or out (also Ctrl+scroll)"),
             ("Ctrl+0", "Fit the page in the window"),
             ("Middle-button drag", "Move around the page"),
@@ -136,7 +137,7 @@ mod tests {
     #[test]
     fn shortcuts_are_listed_once() {
         let all: Vec<&str> = SHORTCUTS.iter().flat_map(|(_, rows)| rows.iter().map(|(k, _)| *k)).collect();
-        for key in ["Ctrl+O", "Ctrl+V", "Ctrl+S", "Ctrl+C", "Ctrl+Z", "Hold Space", "Ctrl+0", "F1 or ?"] {
+        for key in ["Ctrl+O", "Ctrl+V", "Ctrl+S", "Ctrl+C", "Ctrl+Z", "Hold Space", "Ctrl+H", "Ctrl+0", "F1 or ?"] {
             assert_eq!(all.iter().filter(|k| **k == key).count(), 1, "{key}");
         }
     }

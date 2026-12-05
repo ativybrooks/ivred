@@ -183,8 +183,11 @@ pub struct IvredApp {
     drag_from: Option<(f32, f32)>,
     /// Undo and redo of ticks and drawn boxes.
     history: History,
-    /// Space is held: the document is shown without boxes or outlines.
+    /// The document is shown without boxes or outlines: Space is held, or
+    /// `show_original` is on.
     peek: bool,
+    /// The Show original button (Ctrl+H) is on.
+    show_original: bool,
     /// The keyboard shortcuts dialog.
     show_shortcuts: bool,
     /// Scripted README demo (harness builds only).
@@ -288,6 +291,7 @@ impl IvredApp {
             drag_from: None,
             history: History::default(),
             peek: false,
+            show_original: false,
             show_shortcuts: false,
             #[cfg(feature = "harness")]
             demo: None,
@@ -338,6 +342,7 @@ impl IvredApp {
         self.shots_scroll = false;
         self.shots_caps = false;
         self.shots_peek = false;
+        self.show_original = false;
         self.show_shortcuts = false;
         self.shots_drop = false;
         self.error = None;
@@ -426,6 +431,8 @@ impl IvredApp {
                 self.unlock = None;
             }
             Setup::Peek => self.shots_peek = true,
+            Setup::Original => self.show_original = true,
+            Setup::Narrow => self.fit_pending = Some(Fit::Page),
             Setup::Shortcuts => self.show_shortcuts = true,
             Setup::Protected => {
                 self.shots_protect();
@@ -461,6 +468,8 @@ impl IvredApp {
         self.drag_from = None;
         self.my_info_skipped = false;
         self.history.clear();
+        // A new document starts with its marks showing.
+        self.show_original = false;
         self.doc_gen += 1;
     }
 
@@ -1147,8 +1156,9 @@ impl IvredApp {
 
     fn handle_input(&mut self, ctx: &egui::Context) {
         // Keys a focused text field or an open dialog handles itself are
-        // left to it (a text field has its own undo).
-        let free = !self.dialog_open() && !ctx.egui_wants_keyboard_input();
+        // left to it (a text field has its own undo). A focused list or
+        // button doesn't use them.
+        let free = !self.dialog_open() && !ctx.text_edit_focused();
         let (open, paste, save, copy, dropped, zoom) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::COMMAND, Key::O),
@@ -1160,7 +1170,7 @@ impl IvredApp {
             )
         });
         if free {
-            let (undo, redo, zoom_in, zoom_out, fit, help) = ctx.input_mut(|i| {
+            let (undo, redo, zoom_in, zoom_out, fit, help, original) = ctx.input_mut(|i| {
                 // Ctrl+Shift+Z first: Ctrl+Z also matches it.
                 let redo = i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
                     || i.consume_key(Modifiers::COMMAND, Key::Y);
@@ -1171,6 +1181,7 @@ impl IvredApp {
                     i.consume_key(Modifiers::COMMAND, Key::Minus),
                     i.consume_key(Modifiers::COMMAND, Key::Num0),
                     i.consume_key(Modifiers::NONE, Key::F1) || i.consume_key(Modifiers::NONE, Key::Questionmark),
+                    i.consume_key(Modifiers::COMMAND, Key::H),
                 )
             });
             if undo {
@@ -1191,11 +1202,15 @@ impl IvredApp {
             if help {
                 self.show_shortcuts = true;
             }
+            if original && self.doc.is_some() {
+                self.show_original = !self.show_original;
+            }
         }
         // Hold Space to see the original. A focused control (the Marks
         // list, a button) keeps Space for itself.
         let focused = ctx.memory(|m| m.focused().is_some());
-        let peek = free && !focused && self.doc.is_some() && ctx.input(|i| i.key_down(Key::Space));
+        let held = free && !focused && self.doc.is_some() && ctx.input(|i| i.key_down(Key::Space));
+        let peek = held || (self.show_original && self.doc.is_some());
         #[cfg(feature = "harness")]
         let peek = peek || self.shots_peek;
         if peek != self.peek {
@@ -1272,15 +1287,17 @@ impl IvredApp {
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let p = self.look.palette;
+        // Icons only when the window is too narrow for the labels.
+        let compact = ui.available_width() < size::TOOLBAR_LABELS_WIDTH;
         ui.horizontal(|ui| {
             ui.set_min_height(size::CONTROL_HEIGHT);
-            if widgets::button(ui, Some(icon::OPEN), "Open", Kind::Standard)
+            if widgets::tool_button(ui, icon::OPEN, "Open", Kind::Standard, compact)
                 .on_hover_text("Open a file (Ctrl+O)")
                 .clicked()
             {
                 self.open_dialog(&ctx);
             }
-            let paste = widgets::button(ui, Some(icon::PASTE), "Paste", Kind::Standard)
+            let paste = widgets::tool_button(ui, icon::PASTE, "Paste", Kind::Standard, compact)
                 .on_hover_text("Paste text or an image from the clipboard (Ctrl+V)");
             if paste.clicked() {
                 self.paste(&ctx);
@@ -1296,7 +1313,7 @@ impl IvredApp {
                 }
             });
             ui.add_enabled_ui(self.texture.is_some(), |ui| {
-                let fit = widgets::button(ui, Some(icon::FIT), "Fit", Kind::Standard)
+                let fit = widgets::tool_button(ui, icon::FIT, "Fit", Kind::Standard, compact)
                     .on_hover_text("Fit the page in the window (Ctrl+0)");
                 if fit.clicked() {
                     self.fit_pending = Some(Fit::Page);
@@ -1315,17 +1332,36 @@ impl IvredApp {
             if redo.clicked() {
                 self.redo();
             }
+            ui.separator();
+            let on = self.show_original;
+            let kind = if on { Kind::Accent } else { Kind::Standard };
+            let original = ui
+                .add_enabled_ui(self.doc.is_some(), |ui| {
+                    widgets::tool_button(ui, icon::REVEAL, "Show original", kind, compact)
+                })
+                .inner
+                .on_hover_text(if on {
+                    "Showing the original: click to show the marks again (Ctrl+H)"
+                } else {
+                    "Hide all boxes to compare with the original, until clicked again (Ctrl+H)"
+                });
+            original.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, self.doc.is_some(), on, "Show original")
+            });
+            if original.clicked() {
+                self.show_original = !on;
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let settings = widgets::button(ui, Some(icon::SETTINGS), "Settings", Kind::Standard)
-                    .on_hover_text("Detection rules, boxes, PDF export and privacy");
+                let settings = widgets::tool_button(ui, icon::SETTINGS, "Settings", Kind::Standard, compact)
+                    .on_hover_text("Settings: detection rules, boxes, PDF export and privacy");
                 if settings.clicked() {
                     self.show_settings = !self.show_settings;
                 }
                 if widgets::icon_button(ui, icon::KEYBOARD, "Keyboard shortcuts (F1)").clicked() {
                     self.show_shortcuts = true;
                 }
-                let my_info = widgets::button(ui, Some(icon::MY_INFO), "My info", Kind::Standard)
-                    .on_hover_text("Your own details, always found and redacted");
+                let my_info = widgets::tool_button(ui, icon::MY_INFO, "My info", Kind::Standard, compact)
+                    .on_hover_text("My info: your own details, always found and redacted");
                 if my_info.clicked() {
                     self.toggle_my_info();
                 }
@@ -1350,6 +1386,8 @@ impl IvredApp {
             .inner_margin(Margin::symmetric(space::L as i8, space::M as i8))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
+                let note = ui.available_width() >= size::BAND_NOTE_WIDTH;
+                let words = ui.available_width() >= size::BAND_WORDS_WIDTH;
                 ui.horizontal(|ui| {
                     ui.set_min_height(size::BAND_HEIGHT - 2.0 * space::M);
                     ui.spacing_mut().item_spacing.x = space::S;
@@ -1364,7 +1402,11 @@ impl IvredApp {
                             continue; // text has no OCR
                         }
                         let warn = n > 0 && matches!(state, MarkState::Check | MarkState::Unread);
-                        band_chip(ui, &p, state, n, label, warn, text_doc).on_hover_text(tip);
+                        if words {
+                            band_chip(ui, &p, state, n, label, warn, text_doc).on_hover_text(tip);
+                        } else {
+                            band_chip(ui, &p, state, n, "", warn, text_doc).on_hover_text(format!("{n} {label}. {tip}"));
+                        }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let ready = self.output_ready();
@@ -1394,7 +1436,7 @@ impl IvredApp {
                                 ui.add_space(space::XS);
                                 widgets::progress_bar(ui, fraction, size::PROGRESS_WIDTH, &what);
                             });
-                        } else {
+                        } else if note {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(
@@ -1523,7 +1565,11 @@ impl IvredApp {
         let p = self.look.palette;
         let area = ui.max_rect();
         let font = egui::TextStyle::Body.resolve(ui.style());
-        let text = "Original: release Space to show the marks again";
+        let text = if self.show_original {
+            "Original: press Ctrl+H or Show original to show the marks again"
+        } else {
+            "Original: release Space to show the marks again"
+        };
         let galley = ui.painter().layout_no_wrap(text.into(), font, p.text);
         let size = galley.size() + Vec2::new(2.0 * space::L, 2.0 * space::S);
         // At the bottom, where it covers the least of the page.
@@ -1741,12 +1787,13 @@ impl IvredApp {
             for part in status_parts(doc) {
                 ui.label(caption(part));
             }
-            if self.texture.is_some() {
+            let hint = "Drag on the page to add a box. Click a box to remove it. Hold Space or press Ctrl+H to see the original.";
+            // Only when it fits: F1 lists the same.
+            let font = style::font(ui, style::CAPTION);
+            let width = ui.painter().layout_no_wrap(hint.into(), font, p.text_secondary).size().x;
+            if self.texture.is_some() && width + space::XL <= ui.available_width() {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(caption(
-                        "Drag on the page to add a box. Click a box to remove it. Hold Space to see the original."
-                            .into(),
-                    ));
+                    ui.label(caption(hint.into()));
                 });
             }
         });
@@ -2593,11 +2640,8 @@ fn band_chip(
                 let mut job = LayoutJob::default();
                 let body = egui::TextStyle::Body.resolve(ui.style());
                 job.append(&n.to_string(), 0.0, TextFormat::simple(style::font(ui, style::SUBTITLE), number));
-                job.append(
-                    &format!(" {label}"),
-                    0.0,
-                    TextFormat { valign: Align::Center, ..TextFormat::simple(body, words) },
-                );
+                let label = if label.is_empty() { String::new() } else { format!(" {label}") };
+                job.append(&label, 0.0, TextFormat { valign: Align::Center, ..TextFormat::simple(body, words) });
                 ui.label(job);
                 if warn {
                     glyph(ui, icon::WARNING, p.caution);

@@ -124,6 +124,16 @@ pub fn icon_button(ui: &mut Ui, glyph: char, name: &str) -> Response {
     make_button(ui, Some(glyph), None, name, Kind::Standard, size::CONTROL_HEIGHT).on_hover_text(name)
 }
 
+/// A toolbar button: icon and label, or only the icon (`label` is then
+/// its accessible name) when the window is too narrow for labels.
+pub fn tool_button(ui: &mut Ui, glyph: char, label: &str, kind: Kind, compact: bool) -> Response {
+    if compact {
+        make_button(ui, Some(glyph), None, label, kind, size::CONTROL_HEIGHT)
+    } else {
+        make_button(ui, Some(glyph), Some(label), label, kind, 0.0)
+    }
+}
+
 /// A button in a dialog footer: at least the standard dialog button width.
 pub fn dialog_button(ui: &mut Ui, glyph: Option<char>, label: &str, kind: Kind) -> Response {
     make_button(ui, glyph, Some(label), label, kind, size::DIALOG_BUTTON_WIDTH)

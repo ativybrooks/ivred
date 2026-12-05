@@ -460,6 +460,12 @@ pub mod size {
     /// Selected-row accent bar.
     pub const SELECTION_BAR: (f32, f32) = (3.0, 16.0);
     pub const DIALOG_WIDTH: f32 = 540.0;
+    /// Narrower than this, toolbar buttons show only their icons.
+    /// Narrower than these, the band drops its note on Export, then the
+    /// words after its counts (they move to the tooltips).
+    pub const BAND_NOTE_WIDTH: f32 = 1060.0;
+    pub const BAND_WORDS_WIDTH: f32 = 860.0;
+    pub const TOOLBAR_LABELS_WIDTH: f32 = 980.0;
     /// The keyboard shortcuts dialog, and its keys column.
     pub const SHORTCUTS_WIDTH: f32 = 640.0;
     pub const SHORTCUT_KEYS_WIDTH: f32 = 250.0;

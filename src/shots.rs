@@ -20,6 +20,8 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
 const SIZE: Vec2 = Vec2::new(1280.0, 800.0);
+/// The smallest window (see `main.rs`), for the narrow screen.
+const NARROW: Vec2 = Vec2::new(720.0, 500.0);
 /// Seconds of idle before a capture: layout, textures and window fade-in
 /// animations settle.
 const SETTLE: f64 = 0.8;
@@ -60,6 +62,10 @@ pub enum Setup {
     Protected,
     /// The document opened before, as if Space were held.
     Peek,
+    /// The document opened before, with Show original on.
+    Original,
+    /// The document opened before, in the smallest window.
+    Narrow,
     /// The keyboard shortcuts dialog.
     Shortcuts,
 }
@@ -115,12 +121,14 @@ impl Shots {
                 }
                 if name == "review" {
                     screens.push(("peek", Setup::Peek));
+                    screens.push(("original", Setup::Original));
                     screens.push(("selected", Setup::Select));
                     screens.push(("confirm", Setup::Confirm));
                     screens.push(("exporting", Setup::Exporting));
                     screens.push(("blocked", Setup::Blocked));
                     screens.push(("saved", Setup::Saved));
                     screens.push(("drop-open", Setup::Drop));
+                    screens.push(("narrow", Setup::Narrow));
                     screens.push(("reading", Setup::Reading(path.clone())));
                     screens.push(("ocr-failed", Setup::OcrFailed(path.clone())));
                     screens.push(("unlock", Setup::Unlock(path.clone())));
@@ -178,9 +186,13 @@ impl Shots {
             return None;
         }
         let native = ctx.native_pixels_per_point().unwrap_or(1.0);
-        if self.warmup < 200 && (ctx.content_rect().size() - SIZE).length() > 0.5 {
+        let size = match self.screens.get(self.current) {
+            Some((_, Setup::Narrow)) => NARROW,
+            _ => SIZE,
+        };
+        if self.warmup < 400 && (ctx.content_rect().size() - size).length() > 0.5 {
             ctx.set_zoom_factor(1.0 / native);
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(SIZE));
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
             self.warmup += 1;
             return None;
         }
