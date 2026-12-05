@@ -751,7 +751,9 @@ impl IvredApp {
                             wrapped(ui, job, !text_doc);
                             if !text_doc {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if widgets::button(ui, None, "Show", Kind::Standard).clicked() {
+                                    let show = widgets::button(ui, None, "Show", Kind::Standard)
+                                        .on_hover_text("Close this and show it on the page");
+                                    if show.clicked() {
                                         jump = Some((item.page, item.boxes.first().copied()));
                                     }
                                 });
@@ -788,7 +790,8 @@ impl IvredApp {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     // Right to left: the Windows order reads Export, Black
                     // out these and export, Review first.
-                    let first = widgets::dialog_button(ui, None, "Review first", Kind::Standard);
+                    let first = widgets::dialog_button(ui, None, "Review first", Kind::Standard)
+                        .on_hover_text("Go back to the marks without exporting or copying");
                     if std::mem::take(&mut self.confirm_focus) {
                         first.request_focus();
                     }
@@ -1044,7 +1047,9 @@ impl IvredApp {
                             wrapped(ui, job, f.rect.is_some());
                             if let Some(r) = f.rect {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if widgets::button(ui, None, "Show", Kind::Standard).clicked() {
+                                    let show = widgets::button(ui, None, "Show", Kind::Standard)
+                                        .on_hover_text("Close this and show it on the page");
+                                    if show.clicked() {
                                         jump = Some((f.page, r));
                                     }
                                 });
@@ -1965,7 +1970,9 @@ impl IvredApp {
                 }
                 let room = draft.len() < myinfo::MAX_ENTRIES;
                 ui.add_enabled_ui(room, |ui| {
-                    if widgets::button(ui, Some(icon::ADD), "Add entry", Kind::Standard).clicked() {
+                    let add = widgets::button(ui, Some(icon::ADD), "Add entry", Kind::Standard)
+                        .on_hover_text("One value per entry: a name, an email, a phone number…");
+                    if add.clicked() {
                         draft.push(Entry::default());
                     }
                 });
@@ -2062,7 +2069,8 @@ impl IvredApp {
             for row in 0..half {
                 for rule in [rules.get(row), rules.get(row + half)].into_iter().flatten() {
                     let on = self.enabled.entry(rule.id()).or_insert(true);
-                    *rescan |= widgets::checkbox(ui, on, rule.label()).changed();
+                    let tip = "Untick to stop looking for this in documents (the open one is searched again)";
+                    *rescan |= widgets::checkbox(ui, on, rule.label()).on_hover_text(tip).changed();
                 }
                 ui.end_row();
             }
@@ -2103,7 +2111,8 @@ impl IvredApp {
         );
         widgets::section(ui, "Privacy", false);
         let hide = "Hide this window from screenshots and screen sharing";
-        if widgets::checkbox(ui, &mut self.capture_on, hide).changed() {
+        let tip = "Screenshots, recordings and screen sharing see nothing where this window is";
+        if widgets::checkbox(ui, &mut self.capture_on, hide).on_hover_text(tip).changed() {
             self.capture = platform::set_capture_protection(self.hwnd, self.capture_on);
         }
         let (color, text) = match self.capture {
@@ -2270,8 +2279,10 @@ impl IvredApp {
                 let used = open_w + paste_w + ui.spacing().item_spacing.x;
                 ui.add_space(((ui.available_width() - used) / 2.0).max(0.0));
                 let open = widgets::button(ui, Some(icon::OPEN), "Open file", Kind::Standard)
+                    .on_hover_text("Open a file (Ctrl+O)")
                     .on_hover_text("Open a file (Ctrl+O)");
                 let paste = widgets::button(ui, Some(icon::PASTE), "Paste", Kind::Standard)
+                    .on_hover_text("Paste text or an image from the clipboard (Ctrl+V)")
                     .on_hover_text("Paste text or an image from the clipboard (Ctrl+V)");
                 (open.clicked(), paste.clicked())
             });
