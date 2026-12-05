@@ -584,6 +584,7 @@ impl IvredApp {
             } else {
                 doc.set_page_scan(page, result, &self.registry, self.is_enabled());
             }
+            self.history.arrived(Some(&doc));
             self.doc = Some(doc);
         }
     }
@@ -602,6 +603,7 @@ impl IvredApp {
         self.scanning();
         if let Some(mut doc) = self.doc.take() {
             doc.set_ocr_result(result, &self.registry, self.is_enabled());
+            self.history.arrived(Some(&doc));
             self.doc = Some(doc);
         }
     }
@@ -1796,6 +1798,8 @@ impl IvredApp {
         let mut doc = self.doc.take()?;
         self.my_info_skipped = false;
         self.scanning();
+        // New marks for the whole document: earlier ticks can't be put back.
+        self.history.clear();
         doc.rescan(&self.registry, self.is_enabled());
         let found = doc.items.iter().filter(|i| i.m.rule_id == myinfo::RULE_ID).count();
         self.doc = Some(doc);
@@ -2052,6 +2056,7 @@ impl IvredApp {
         }
         if rescan && self.doc.is_some() {
             self.scanning();
+            self.history.clear();
         }
         if rescan && let Some(mut doc) = self.doc.take() {
             doc.rescan(&self.registry, self.is_enabled());

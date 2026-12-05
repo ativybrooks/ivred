@@ -188,16 +188,16 @@ Reminder: the code is Kp9xL2vQ7mZt (in the log as kp9xl2vq7mztOK).
     assert!(doc.items.iter().all(|i| i.copy_of.is_none()));
 
     // Undo, undo: the copies come back, with the hand-made untick.
-    assert!(doc.restore(&one_copy_off.0));
+    doc.restore(&one_copy_off.0);
     assert_eq!(ticks(&doc), one_copy_off.1);
-    assert!(doc.restore(&start.0));
+    doc.restore(&start.0);
     assert_eq!(ticks(&doc), start.1);
     assert_eq!(doc.edits(), start.0);
 
-    // Edits from other detections (another document, a new scan) don't apply.
+    // Edits of marks that aren't there change nothing.
     let other =
         Document::from_text("b.txt".into(), zeroize::Zeroizing::new("nothing here".into()), &registry, |_| true);
-    assert!(!doc.restore(&other.edits()));
+    doc.restore(&other.edits());
     assert_eq!(ticks(&doc), start.1);
 }
 
