@@ -1,9 +1,9 @@
 //! Screenshots of every screen, for design review. Harness builds only
 //! (`--features harness`), so it never exists in release builds.
 //!
-//! `ivred --shots <out_dir> --theme light|dark|hc [--image F] [--text F] [--pdf F]`
-//! opens each fake input in turn (with the Export confirm step after the
-//! image), plus the My info editor (with fake
+//! `ivred --shots <out_dir> --theme light|dark|hc [--image F] [--review F] [--text F] [--pdf F]`
+//! opens each fake input in turn (after the `--review` image, whose marks
+//! need a look, a mark selected and the Export confirm step), plus the My info editor (with fake
 //! entries) and Settings, and saves `<out_dir>/<theme>-<screen>.png` at
 //! 1280 × 800 physical pixels. High contrast uses Windows' Aquatic theme.
 //! Nothing of the user's saved settings or My info is shown or saved:
@@ -71,7 +71,8 @@ impl Shots {
         if args.get(1).is_none_or(|a| a != "--shots") {
             return None;
         }
-        let usage = "usage: ivred --shots <out_dir> --theme light|dark|hc [--image F] [--text F] [--pdf F]";
+        let usage =
+            "usage: ivred --shots <out_dir> --theme light|dark|hc [--image F] [--review F] [--text F] [--pdf F]";
         let Some(out) = args.get(2).map(PathBuf::from) else {
             eprintln!("{usage}");
             std::process::exit(2);
@@ -79,10 +80,10 @@ impl Shots {
         let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
         let theme = opt("--theme").unwrap_or_else(|| "light".into());
         let mut screens = vec![("empty", Setup::Close)];
-        for (flag, name) in [("--image", "image"), ("--text", "text"), ("--pdf", "pdf")] {
+        for (flag, name) in [("--image", "image"), ("--review", "review"), ("--text", "text"), ("--pdf", "pdf")] {
             if let Some(f) = opt(flag) {
                 screens.push((name, Setup::Open(std::path::absolute(f).expect("valid path"))));
-                if name == "image" {
+                if name == "review" {
                     screens.push(("selected", Setup::Select));
                     screens.push(("confirm", Setup::Confirm));
                 }

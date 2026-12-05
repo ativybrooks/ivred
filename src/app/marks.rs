@@ -96,7 +96,7 @@ impl IvredApp {
                         ui.label("Reading text (OCR)…");
                     });
                 }
-                OcrState::Done { language, .. } => _ = ui.label(caption(&format!("OCR language: {language}"), &p)),
+                OcrState::Done { .. } => {}
                 OcrState::Failed(e) => _ = ui.colored_label(p.critical, e.to_string()),
             }
         }
@@ -195,7 +195,32 @@ impl IvredApp {
     /// One row; returns its rect and what was clicked.
     fn mark_row(&self, ui: &mut egui::Ui, doc: &Document, spec: &Spec, selected: bool, p: &Palette) -> RowOut {
         let width = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, size::ROW_HEIGHT), Sense::CLICK);
+        let depth = match spec.row {
+            Row::Page(_) => 0.0,
+            Row::Category(page, _) => page.map_or(0.0, |_| 1.0),
+            Row::Item(_) if doc.pdf().is_some() => 2.0,
+            Row::Item(_) => 1.0,
+        };
+        let indent = space::S + depth * space::XL + size::CHECKBOX + space::S;
+        // An item whose value and tag (and, when selected, Show) don't fit
+        // on one line puts them on a second line: the value is never cut.
+        // Hover never changes the layout, so rows don't jump; a hovered row
+        // shows Show only where there is room for it.
+        let parts = match spec.row {
+            Row::Item(i) => Some(item_parts(ui, doc, i)),
+            _ => None,
+        };
+        let show_width = text_width(ui, "Show", caption_font(ui)) + 2.0 * ui.spacing().button_padding.x;
+        let fits = |it: &ItemParts, show: bool| {
+            let tag = if it.tag.is_some() { space::S + it.tag_width } else { 0.0 };
+            let show = if show { space::S + show_width } else { 0.0 };
+            indent + it.value_width + tag + show + space::S <= width
+        };
+        let show_fits = parts.as_ref().is_some_and(|it| fits(it, true));
+        let two_lines =
+            parts.as_ref().is_some_and(|it| (it.tag.is_some() && !fits(it, false)) || (selected && !show_fits));
+        let height = if two_lines { size::ROW_HEIGHT + size::ROW_BUTTON_HEIGHT + space::XS } else { size::ROW_HEIGHT };
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::CLICK);
         let mut out = RowOut { rect, acts: Vec::new(), focus: false };
         let id = ui.make_persistent_id(spec.row);
         let painter = ui.painter_at(rect);
@@ -213,14 +238,9 @@ impl IvredApp {
             out.acts.push(Act::Select(spec.row));
             out.focus = true;
         }
-        let depth = match spec.row {
-            Row::Page(_) => 0.0,
-            Row::Category(page, _) => page.map_or(0.0, |_| 1.0),
-            Row::Item(_) if doc.pdf().is_some() => 2.0,
-            Row::Item(_) => 1.0,
-        };
         let mut x = rect.left() + space::S + depth * space::XL;
-        let cy = rect.center().y;
+        // The first line's centre; a second line sits below it.
+        let cy = rect.top() + size::ROW_HEIGHT / 2.0;
 
         // The control at the left: a chevron for pages, a checkbox otherwise.
         let control = Rect::from_min_size(Pos2::new(x, cy - size::CHECKBOX / 2.0), Vec2::splat(size::CHECKBOX));
@@ -288,41 +308,44 @@ impl IvredApp {
             }
             Row::Item(i) => {
                 let item = &doc.items[i];
-                let label = match item.copy_of {
-                    Some(s) => format!("copy of {}", doc.items[s].m.masked),
-                    None => item.m.masked.clone(),
-                };
-                // Right to left: Show, then the tag, then the value in what
-                // is left (clipped, so nothing overlaps).
+                let parts = parts.as_ref().expect("item row");
+                // One line: value, then tag and Show at the right. Two
+                // lines: the value alone, then the tag under it and Show
+                // at the right.
+                let line2 = rect.top() + size::ROW_HEIGHT + size::ROW_BUTTON_HEIGHT / 2.0 - space::XS;
+                let (tag_y, show_y) = if two_lines { (line2, line2) } else { (cy, cy) };
                 let mut end = right;
-                if selected || hovered {
-                    let area =
-                        Rect::from_min_max(Pos2::new(rect.center().x, rect.top()), Pos2::new(end, rect.bottom()));
+                if selected || (hovered && (show_fits || two_lines)) {
+                    let h = size::ROW_HEIGHT;
+                    let area = Rect::from_min_max(
+                        Pos2::new(rect.center().x, show_y - h / 2.0),
+                        Pos2::new(end, show_y + h / 2.0),
+                    );
                     let show = widgets::row_button(ui, area, "Show").on_hover_text("Show it on the document (Enter)");
                     if show.clicked() {
                         out.acts.push(Act::Select(spec.row));
                         out.acts.push(Act::Show(spec.row));
                     }
-                    end = show.rect.left() - space::S;
+                    if !two_lines {
+                        end = show.rect.left() - space::S;
+                    }
                 }
-                let tag = match (item.m.rule_id == UNREAD_RULE, item.m.confidence) {
-                    (true, _) => Some((MarkState::Unread, "Not read")),
-                    (false, Confidence::Low) => Some((MarkState::Check, "Check")),
-                    _ => None,
-                };
-                if let Some((swatch_state, word)) = tag {
+                if let Some((swatch_state, word)) = parts.tag {
                     let galley = painter.layout_no_wrap(word.into(), caption_font(ui), p.text_secondary);
                     let (w, h) = size::SWATCH_SMALL;
-                    let left = end - galley.size().x - space::XS - w;
-                    let r = Rect::from_min_size(Pos2::new(left, cy - h / 2.0), Vec2::new(w, h));
+                    let left = if two_lines { x } else { end - parts.tag_width };
+                    let r = Rect::from_min_size(Pos2::new(left, tag_y - h / 2.0), Vec2::new(w, h));
                     paint::swatch(&painter, r, swatch_state, p, doc.text().is_some());
-                    let at = Pos2::new(r.right() + space::XS, cy - galley.size().y / 2.0);
+                    let at = Pos2::new(r.right() + space::XS, tag_y - galley.size().y / 2.0);
                     painter.galley(at, galley, p.text_secondary);
-                    end = left - space::S;
+                    if !two_lines {
+                        end = left - space::S;
+                    }
                 }
+                // Only a value wider than the whole row is clipped.
                 let mono = egui::TextStyle::Monospace.resolve(ui.style());
                 let clip = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(end.max(x), rect.bottom()));
-                painter.with_clip_rect(clip).text(Pos2::new(x, cy), Align2::LEFT_CENTER, label, mono, p.text);
+                painter.with_clip_rect(clip).text(Pos2::new(x, cy), Align2::LEFT_CENTER, &parts.label, mono, p.text);
                 let mut tip = String::new();
                 if !item.m.kind.is_empty() {
                     tip.push_str(item.m.kind);
@@ -504,6 +527,34 @@ fn caption(text: &str, p: &Palette) -> RichText {
 
 fn caption_font(ui: &egui::Ui) -> FontId {
     style::font(ui, style::CAPTION)
+}
+
+/// An item row's value and its "Check"/"Not read" tag, with their widths.
+struct ItemParts {
+    label: String,
+    value_width: f32,
+    tag: Option<(MarkState, &'static str)>,
+    tag_width: f32,
+}
+
+fn item_parts(ui: &egui::Ui, doc: &Document, i: usize) -> ItemParts {
+    let item = &doc.items[i];
+    let label = match item.copy_of {
+        Some(s) => format!("copy of {}", doc.items[s].m.masked),
+        None => item.m.masked.clone(),
+    };
+    let tag = match (item.m.rule_id == UNREAD_RULE, item.m.confidence) {
+        (true, _) => Some((MarkState::Unread, "Not read")),
+        (false, Confidence::Low) => Some((MarkState::Check, "Check")),
+        _ => None,
+    };
+    let tag_width = tag.map_or(0.0, |(_, w)| size::SWATCH_SMALL.0 + space::XS + text_width(ui, w, caption_font(ui)));
+    let value_width = text_width(ui, &label, egui::TextStyle::Monospace.resolve(ui.style()));
+    ItemParts { label, value_width, tag, tag_width }
+}
+
+fn text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
+    ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER).size().x)
 }
 
 #[cfg(test)]

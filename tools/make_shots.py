@@ -1,8 +1,10 @@
 """Screenshots of every screen in light, dark and high contrast.
 
 Runs `ivred --shots` (harness build) once per theme on fake inputs only:
-docs/demo_ticket.png, tests/fixtures/sample.txt and, if present, a
-synthetic PDF from tools/gen_synth_pdf.py. Writes <out>/<theme>-<screen>.png
+docs/demo_ticket.png, a generated note with marks that need a look
+(<out>/review_note.png, for the selected-mark and Export confirm screens),
+tests/fixtures/sample.txt and, if present, a synthetic PDF from
+tools/gen_synth_pdf.py. Writes <out>/<theme>-<screen>.png
 and one contact sheet per screen (<out>/sheet-<screen>.png, the three
 themes side by side).
 
@@ -10,14 +12,31 @@ Build first:  cargo build --features harness
 Usage:        python tools/make_shots.py <out_dir> [path/to/ivred.exe] [--pdf FILE]
 """
 
+import os
 import subprocess
 import sys
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 THEMES = ["light", "dark", "hc"]
+FONTS = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+
+
+def review_note(path):
+    """A fake note whose marks need a look: an unprefixed key after a label
+    (random-looking string) and a card number whose checksum fails."""
+    im = Image.new("RGB", (900, 300), "white")
+    d = ImageDraw.Draw(im)
+    title = ImageFont.truetype(str(FONTS / "segoeuib.ttf"), 26)
+    body = ImageFont.truetype(str(FONTS / "segoeui.ttf"), 20)
+    mono = ImageFont.truetype(str(FONTS / "consola.ttf"), 20)
+    d.text((40, 30), "Server handover (all data fake)", font=title, fill="#1b1b1b")
+    d.text((40, 90), "Contact: test.user@example.com", font=body, fill="#1b1b1b")
+    d.text((40, 140), "Card on file 4111 1111 1111 1112", font=body, fill="#1b1b1b")
+    d.text((40, 190), "api key: 8fK2xQmZ7vLw3NcR9tYb1HsJd4Ue6PaGq0Vz", font=mono, fill="#1b1b1b")
+    im.save(path)
 
 
 def main():
@@ -35,7 +54,13 @@ def main():
         default = ROOT / "test-data" / "synth-pdf" / "pdf_000_text.pdf"
         pdf = str(default) if default.exists() else None
     out.mkdir(parents=True, exist_ok=True)
-    inputs = ["--image", str(ROOT / "docs" / "demo_ticket.png"), "--text", str(ROOT / "tests" / "fixtures" / "sample.txt")]
+    review = out / "review_note.png"
+    review_note(review)
+    inputs = [
+        "--image", str(ROOT / "docs" / "demo_ticket.png"),
+        "--review", str(review),
+        "--text", str(ROOT / "tests" / "fixtures" / "sample.txt"),
+    ]
     if pdf:
         inputs += ["--pdf", pdf]
     for theme in THEMES:

@@ -161,7 +161,7 @@ pub struct IvredApp {
     capture_on: bool,
     capture: CaptureProtection,
     zoom: f32,
-    fit_pending: bool,
+    fit_pending: Option<Fit>,
     show_settings: bool,
     /// Cached text preview, rebuilt when the redaction state changes.
     preview: Option<LayoutJob>,
@@ -174,6 +174,15 @@ pub struct IvredApp {
     /// Screenshots of every screen (harness builds only).
     #[cfg(feature = "harness")]
     shots: Option<crate::shots::Shots>,
+}
+
+/// How to size the page when a document opens or Fit is pressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fit {
+    /// The whole page in the window (images, the Fit button).
+    Page,
+    /// The page as wide as the window (PDFs, read by scrolling down).
+    Width,
 }
 
 impl IvredApp {
@@ -229,7 +238,7 @@ impl IvredApp {
             capture_on,
             capture,
             zoom: 1.0,
-            fit_pending: false,
+            fit_pending: None,
             show_settings: false,
             preview: None,
             texture: None,
@@ -341,7 +350,7 @@ impl IvredApp {
         self.ocr_rx = Some(rx);
 
         self.doc = Some(Document::from_image(name, image, metadata::list(bytes)));
-        self.fit_pending = true;
+        self.fit_pending = Some(Fit::Page);
         self.error = None;
     }
 
@@ -372,7 +381,8 @@ impl IvredApp {
         self.page_rx = Some(rx);
         self.doc = Some(Document::from_pdf(name, bytes, pages));
         self.show_page(ctx, 0);
-        self.fit_pending = true;
+        // Pages are read top to bottom: open them as wide as the window.
+        self.fit_pending = Some(Fit::Width);
         self.error = None;
     }
 
@@ -636,12 +646,16 @@ impl IvredApp {
                         first.request_focus();
                     }
                     review = first.clicked();
+                    // The safe action is the accent one; focus still starts
+                    // on Review first, so Enter never acts by reflex.
                     let safe = format!("Black out these and {}", verb.to_lowercase());
-                    black_out = widgets::dialog_button(ui, None, &safe, Kind::Standard)
+                    let icon = if what == Output::Export { icon::EXPORT } else { icon::COPY };
+                    black_out = widgets::dialog_button(ui, Some(icon), &safe, Kind::Accent)
                         .on_hover_text("Tick every mark listed above, so each is blacked out too")
                         .clicked();
-                    let icon = if what == Output::Export { icon::EXPORT } else { icon::COPY };
-                    go = widgets::dialog_button(ui, Some(icon), verb, Kind::Accent).clicked();
+                    go = widgets::dialog_button(ui, None, verb, Kind::Standard)
+                        .on_hover_text("Leave the marks listed above as they are")
+                        .clicked();
                 });
             });
         });
@@ -1021,7 +1035,7 @@ impl IvredApp {
                 let fit = widgets::button(ui, Some(icon::FIT), "Fit", Kind::Standard)
                     .on_hover_text("Fit the page in the window");
                 if fit.clicked() {
-                    self.fit_pending = true;
+                    self.fit_pending = Some(Fit::Page);
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1221,10 +1235,15 @@ impl IvredApp {
         };
         let Some((iw, ih)) = doc.canvas_size() else { return };
         let page = doc.current_page();
-        if *fit_pending {
+        if let Some(fit) = fit_pending.take() {
             let avail = ui.available_size() - Vec2::splat(space::L);
-            *zoom = (avail.x / iw as f32).min(avail.y / ih as f32).clamp(0.05, 1.0);
-            *fit_pending = false;
+            let width = avail.x / iw as f32;
+            *zoom = match fit {
+                Fit::Page => width.min(avail.y / ih as f32),
+                // Leave room for the vertical scroll bar the tall page brings.
+                Fit::Width => (avail.x - ui.spacing().scroll.allocated_width()) / iw as f32,
+            }
+            .clamp(0.05, 1.0);
         }
         let zoom = *zoom;
         let pad = *padding;
@@ -1800,7 +1819,7 @@ impl IvredApp {
     }
 }
 
-/// Analysis progress, OCR languages and page errors for a PDF.
+/// Analysis progress and page errors for a PDF.
 fn pdf_status(ui: &mut egui::Ui, body: &ivred::document::PdfBody, p: &ivred::tokens::Palette) {
     let total = body.pages.len();
     let done = body.pages.iter().filter(|p| !matches!(p.state, PageState::Pending)).count();
@@ -1809,21 +1828,6 @@ fn pdf_status(ui: &mut egui::Ui, body: &ivred::document::PdfBody, p: &ivred::tok
             ui.spinner();
             ui.label(format!("Reading pages: {done} of {total}…"));
         });
-    }
-    let mut languages: Vec<&str> = body
-        .pages
-        .iter()
-        .filter_map(|p| match &p.state {
-            PageState::Done { ocr: OcrState::Done { language, .. }, .. } if !language.is_empty() => {
-                Some(language.as_str())
-            }
-            _ => None,
-        })
-        .collect();
-    languages.sort_unstable();
-    languages.dedup();
-    if !languages.is_empty() {
-        ui.weak(format!("OCR language: {}", languages.join(", ")));
     }
     for (i, page) in body.pages.iter().enumerate() {
         match &page.state {
@@ -2015,7 +2019,7 @@ fn band_chip(
 /// What the status bar says about a document after its name.
 fn status_parts(doc: &Document) -> Vec<String> {
     let boxes = |n: usize| count(n, "manual box", "manual boxes");
-    if let Some(b) = doc.image() {
+    let mut parts = if let Some(b) = doc.image() {
         vec![format!("{} × {} px", b.image.width, b.image.height), boxes(b.manual.len())]
     } else if let Some(b) = doc.pdf() {
         vec![count(b.pages.len(), "page", "pages"), boxes(b.pages.iter().map(|p| p.manual.len()).sum())]
@@ -2023,7 +2027,39 @@ fn status_parts(doc: &Document) -> Vec<String> {
         vec![count(t.lines().count(), "line", "lines")]
     } else {
         Vec::new()
+    };
+    let languages = ocr_languages(doc);
+    if !languages.is_empty() {
+        parts.push(format!("OCR language: {}", languages.join(", ")));
     }
+    parts
+}
+
+/// The languages OCR read the document in, once known (several when PDF
+/// pages differ).
+fn ocr_languages(doc: &Document) -> Vec<&str> {
+    fn done(s: &OcrState) -> Option<&str> {
+        match s {
+            OcrState::Done { language, .. } if !language.is_empty() => Some(language.as_str()),
+            _ => None,
+        }
+    }
+    let mut languages: Vec<&str> = if let Some(b) = doc.image() {
+        done(&b.ocr).into_iter().collect()
+    } else if let Some(b) = doc.pdf() {
+        b.pages
+            .iter()
+            .filter_map(|p| match &p.state {
+                PageState::Done { ocr, .. } => done(ocr),
+                _ => None,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    languages.sort_unstable();
+    languages.dedup();
+    languages
 }
 
 #[cfg(test)]
@@ -2044,6 +2080,10 @@ mod tests {
         assert_eq!(status_parts(&doc), ["1100 × 640 px", "0 manual boxes"]);
         doc.manual_mut().unwrap().push(PixelRect::new(1.0, 1.0, 5.0, 5.0));
         assert_eq!(status_parts(&doc), ["1100 × 640 px", "1 manual box"]);
+        let ocr =
+            ivred::ocr::OcrPage { language: "it-IT".into(), lines: Vec::new(), passes: Vec::new(), unread: Vec::new() };
+        doc.set_ocr_result(Ok(ocr), &Registry::with_default_rules(), |_| true);
+        assert_eq!(status_parts(&doc), ["1100 × 640 px", "1 manual box", "OCR language: it-IT"]);
         let text = zeroize::Zeroizing::new("one line".to_string());
         let doc = Document::from_text("a.txt".into(), text, &Registry::with_default_rules(), |_| true);
         assert_eq!(status_parts(&doc), ["1 line"]);
