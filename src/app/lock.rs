@@ -164,7 +164,8 @@ fn password_field(
     if let Some(hint) = hint {
         ui.label(RichText::new(hint).color(p.text_secondary).small());
     }
-    if caps && r.has_focus() {
+    // The field's own focus, also while another window is in front.
+    if caps && ui.memory(|m| m.has_focus(r.id)) {
         ui.horizontal(|ui| {
             let font = style::icon_font(ui.ctx(), text::ICON);
             ui.label(RichText::new(icon::WARNING.to_string()).font(font).color(p.caution));

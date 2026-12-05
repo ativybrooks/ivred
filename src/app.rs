@@ -726,7 +726,7 @@ impl IvredApp {
                             let body = egui::TextStyle::Body.resolve(ui.style());
                             job.append(head, 0.0, TextFormat::simple(strong, p.text));
                             job.append(&format!(" {rest}"), 0.0, TextFormat::simple(body, p.text));
-                            ui.add(egui::Label::new(job).wrap());
+                            wrapped(ui, job, !text_doc);
                             if !text_doc {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if widgets::button(ui, None, "Show", Kind::Standard).clicked() {
@@ -1019,7 +1019,7 @@ impl IvredApp {
                             let value = format!("{rule} {}", item.m.masked);
                             job.append(&value, 0.0, TextFormat::simple(strong, p.text));
                             job.append(&format!(" {found}"), 0.0, TextFormat::simple(body, p.text));
-                            ui.add(egui::Label::new(job).wrap());
+                            wrapped(ui, job, f.rect.is_some());
                             if let Some(r) = f.rect {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if widgets::button(ui, None, "Show", Kind::Standard).clicked() {
@@ -2339,6 +2339,16 @@ fn saved_in(dir: Option<&Path>, what: &str, how: &str) -> String {
 }
 
 /// A Segoe Fluent Icons glyph at icon size, as a non-interactive element.
+/// A dialog row's text, wrapped short of the Show button at its right
+/// (when `show`), so the button never covers it.
+fn wrapped(ui: &mut egui::Ui, job: LayoutJob, show: bool) {
+    let button = if show { widgets::button_width(ui, None, "Show") + ui.spacing().item_spacing.x } else { 0.0 };
+    let width = (ui.available_width() - button).max(size::CONTROL_HEIGHT);
+    ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.add(egui::Label::new(job).wrap());
+    });
+}
+
 fn glyph(ui: &mut egui::Ui, glyph: char, color: Color32) {
     let font = style::icon_font(ui.ctx(), ivred::tokens::text::ICON);
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(font.size), Sense::hover());
