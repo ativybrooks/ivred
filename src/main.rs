@@ -75,7 +75,7 @@ fn main() -> eframe::Result {
             }
             #[cfg(feature = "harness")]
             if let Some(demo) = demo {
-                app.demo = Some(demo);
+                app.use_demo(&cc.egui_ctx, demo);
                 return Ok(Box::new(app));
             }
             // `ivred.exe <file>` (also used by Explorer's "Open with").

@@ -331,6 +331,27 @@ impl IvredApp {
         self.shots = Some(shots);
     }
 
+    /// Demo mode: dark theme, no My info, default settings and no store
+    /// folder, so the GIF is the same on every PC and nothing of the
+    /// user's is read, shown or saved.
+    #[cfg(feature = "harness")]
+    pub fn use_demo(&mut self, ctx: &egui::Context, demo: crate::demo::Demo) {
+        self.look.force(ctx, platform::Appearance { dark: true, high_contrast: None, text_scale: 1.0 });
+        self.store_dir = None;
+        self.lock = lock::Lock::Off;
+        self.my_info = Vec::new();
+        self.my_info_error = None;
+        self.error = None;
+        let settings = store::Settings::default();
+        self.padding = settings.padding;
+        self.hide_length = settings.hide_length;
+        self.pdf_export = settings.pdf;
+        self.registry = Registry::with_my_info(&self.my_info);
+        self.enabled = self.registry.rules().iter().map(|r| (r.id(), true)).collect();
+        self.saved_settings = settings;
+        self.demo = Some(demo);
+    }
+
     #[cfg(feature = "harness")]
     fn shots_before(&mut self, ctx: &egui::Context) {
         use crate::shots::Setup;
@@ -1349,6 +1370,8 @@ impl IvredApp {
             original.widget_info(|| {
                 egui::WidgetInfo::selected(egui::Role::Button, self.doc.is_some(), on, "Show original")
             });
+            #[cfg(feature = "harness")]
+            crate::demo::mark(ui.ctx(), crate::demo::ORIGINAL, original.rect);
             if original.clicked() {
                 self.show_original = !on;
             }
@@ -2623,7 +2646,7 @@ impl eframe::App for IvredApp {
         if let Some(demo) = &mut self.demo {
             let ocr_done =
                 self.doc.as_ref().is_some_and(|d| (d.image().is_some() || d.pdf().is_some()) && !d.analysing());
-            demo.after_frame(&ctx, ocr_done);
+            demo.after_frame(&ctx, ocr_done, self.export_job.is_some());
         }
         #[cfg(feature = "harness")]
         if let Some(shots) = &mut self.shots {

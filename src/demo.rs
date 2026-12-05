@@ -3,7 +3,8 @@
 //!
 //! `ivred --demo <image> <frames_dir>` plays a fixed sequence on the image:
 //! it is dropped on the window, OCR runs, one match is unticked and ticked
-//! again, then Export saves a copy. Input is injected as real egui events
+//! again, Show original hides the boxes for a moment, then Export saves a
+//! copy. Input is injected as real egui events
 //! (pointer moves, clicks, a file drop), so the app runs its normal code
 //! paths. Time is virtual (15 fps), and every frame is saved with egui's own
 //! screenshot command into `<frames_dir>/frame_NNNN.png`; exports go to
@@ -19,11 +20,13 @@ use std::thread::JoinHandle;
 
 pub const FPS: f64 = 15.0;
 /// Size of the captured frames, in physical pixels.
-const SIZE: Vec2 = Vec2::new(900.0, 560.0);
+/// Wide enough for the toolbar's labels; the GIF is scaled down to 900.
+const SIZE: Vec2 = Vec2::new(1100.0, 680.0);
 
 /// Widgets the script points at; the app records their rects each frame.
 pub const EXPORT: &str = "export";
 pub const FIRST_ITEM: &str = "first-item";
+pub const ORIGINAL: &str = "show-original";
 
 /// Remembers where a widget is, for the script to move the pointer there.
 pub fn mark(ctx: &egui::Context, key: &'static str, rect: Rect) {
@@ -50,6 +53,9 @@ enum Step {
     DropFile,
     /// Lets the app take the OCR result; lasts until it has.
     FinishOcr,
+    /// Lasts until the export (with its output check) is done; not
+    /// recorded, like the wait for OCR.
+    FinishExport,
     End,
 }
 
@@ -71,12 +77,19 @@ const SCRIPT: &[Step] = &[
     Step::Wait(1.6),
     Step::Click,
     Step::Wait(1.0),
+    Step::Move(Target::Widget(ORIGINAL), 0.9),
+    Step::Wait(0.2),
+    Step::Click,
+    Step::Wait(1.6),
+    Step::Click,
+    Step::Wait(0.8),
     Step::Move(Target::Widget(EXPORT), 0.9),
     Step::Wait(0.2),
     Step::Click,
-    Step::Wait(1.2),
+    Step::Wait(0.8),
+    Step::FinishExport,
     Step::Move(Target::At(0.52, 0.62), 0.6),
-    Step::Wait(1.4),
+    Step::Wait(2.0),
     Step::End,
 ];
 
@@ -108,6 +121,7 @@ pub struct Demo {
     last_click: Option<u64>,
     ocr_allowed: bool,
     ocr_done: bool,
+    exporting: bool,
     /// Whether this pass is recorded (false while warming up or waiting for OCR).
     capture: bool,
     closing: Option<u32>,
@@ -153,6 +167,7 @@ impl Demo {
             last_click: None,
             ocr_allowed: false,
             ocr_done: false,
+            exporting: false,
             capture: false,
             closing: None,
             tx: Some(tx),
@@ -254,6 +269,14 @@ impl Demo {
                     }
                     self.next_step();
                 }
+                Step::FinishExport => {
+                    if self.exporting {
+                        raw.events.push(Event::PointerMoved(self.pointer));
+                        ctx.request_repaint();
+                        return;
+                    }
+                    self.next_step();
+                }
                 Step::End => {
                     self.closing = Some(0);
                     return;
@@ -269,8 +292,9 @@ impl Demo {
 
     /// Draws the pointer (screenshots never include the real one) and records
     /// the frame.
-    pub fn after_frame(&mut self, ctx: &egui::Context, ocr_done: bool) {
+    pub fn after_frame(&mut self, ctx: &egui::Context, ocr_done: bool, exporting: bool) {
         self.ocr_done = ocr_done;
+        self.exporting = exporting;
         ctx.request_repaint();
         if !self.capture {
             return;
