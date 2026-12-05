@@ -63,6 +63,8 @@ Nothing leaves your computer. No account, no internet, no tracking.
 2. **Open, drop or paste** (Ctrl+V) a screenshot, a PDF or a text file.
 3. **Review** the Detected panel, then **Export** (Ctrl+S) a redacted copy or **Copy** (Ctrl+C) it.
 
+While reviewing, hold **Space** to see the original without boxes, and press **Ctrl+Z** to undo a tick or a box. **F1** lists every shortcut.
+
 > [!IMPORTANT]
 > OCR can miss text. IVRed flags what it could not read, but always look at the image or scanned page before sharing it.
 
