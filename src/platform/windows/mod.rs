@@ -5,6 +5,7 @@ mod dialog;
 mod dpapi;
 mod icon;
 mod ocr;
+mod random;
 
 pub use appearance::appearance;
 pub use capture::set_capture_protection;
@@ -13,3 +14,4 @@ pub use dialog::{pick_open_file, pick_save_file};
 pub use dpapi::{protect, unprotect};
 pub use icon::set_window_icon;
 pub use ocr::ocr;
+pub use random::random;

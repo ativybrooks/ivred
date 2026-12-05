@@ -84,10 +84,12 @@ impl IvredApp {
         ui.label(RichText::new("Marks").text_style(egui::TextStyle::Name(style::SUBTITLE.into())).color(p.text));
         ui.label(caption("Ticked marks are blacked out when you export.", &p));
         ui.add_space(space::S);
-        let Some(doc) = &self.doc else {
+        if self.doc.is_none() {
             ui.label(RichText::new("Open a file to scan it.").color(p.text_secondary));
             return;
-        };
+        }
+        self.skipped_note(ui);
+        let Some(doc) = &self.doc else { return };
         // Progress is in the band and problems in info bars over the page.
         if doc.items.is_empty() {
             let unread = doc.image().is_some_and(|b| matches!(b.ocr, OcrState::Failed(_)));

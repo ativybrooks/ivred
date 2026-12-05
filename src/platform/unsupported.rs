@@ -52,6 +52,10 @@ pub fn unprotect(_sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
     Err("Reading My info is not supported on this platform yet.".into())
 }
 
+pub fn random(_buf: &mut [u8]) -> Result<(), String> {
+    Err("Random numbers are not supported on this platform yet.".into())
+}
+
 pub fn appearance() -> super::Appearance {
     super::Appearance { dark: false, high_contrast: None, text_scale: 1.0 }
 }

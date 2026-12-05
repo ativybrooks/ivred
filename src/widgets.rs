@@ -323,31 +323,52 @@ pub fn info_bar(
         .inner_margin(margin(space::L, space::S, space::S, space::S))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.set_min_height(size::CONTROL_HEIGHT);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if closable {
-                    out.closed = icon_button_flat(ui, icon::CLOSE, "Close").clicked();
-                }
-                if let Some(label) = action {
-                    out.action = button(ui, None, label, Kind::Standard).clicked();
-                }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let gap = ui.spacing().item_spacing.x;
+            let action_width = action.map_or(0.0, |l| button_width(ui, None, l) + gap);
+            let close_width = if closable { size::CONTROL_HEIGHT + gap } else { 0.0 };
+            let icon_width = text::ICON + space::XS + gap;
+            // In a narrow place (the Marks panel) the action goes under the
+            // message, so the message keeps a readable width.
+            let stacked = action.is_some() && ui.available_width() - icon_width - action_width - close_width < 240.0;
+            let reserve = close_width + if stacked { 0.0 } else { action_width };
+            let mut job = egui::text::LayoutJob::default();
+            let body =
+                egui::TextFormat { font_id: TextStyle::Body.resolve(ui.style()), color: p.text, ..Default::default() };
+            if let Some(title) = title {
+                let strong = egui::TextFormat { font_id: style::font(ui, style::BODY_STRONG), ..body.clone() };
+                job.append(title, 0.0, strong);
+                job.append("  ", 0.0, body.clone());
+            }
+            job.append(message, 0.0, body);
+            // The icon and the first line of the message sit in the middle
+            // of a button's height; further lines go below.
+            let pad = ((size::CONTROL_HEIGHT - ui.text_style_height(&TextStyle::Body)) / 2.0).max(0.0);
+            // `horizontal_top` keeps the bar as tall as its content (a
+            // right-to-left layout directly here would fill the height).
+            ui.horizontal_top(|ui| {
+                ui.set_min_height(size::CONTROL_HEIGHT);
+                ui.vertical(|ui| {
+                    ui.add_space(pad);
                     let font = style::icon_font(ui.ctx(), text::ICON);
                     ui.label(RichText::new(glyph.to_string()).font(font).color(color));
-                    ui.add_space(space::XS);
-                    let mut job = egui::text::LayoutJob::default();
-                    let body = egui::TextFormat {
-                        font_id: TextStyle::Body.resolve(ui.style()),
-                        color: p.text,
-                        ..Default::default()
-                    };
-                    if let Some(title) = title {
-                        let strong = egui::TextFormat { font_id: style::font(ui, style::BODY_STRONG), ..body.clone() };
-                        job.append(title, 0.0, strong);
-                        job.append("  ", 0.0, body.clone());
-                    }
-                    job.append(message, 0.0, body);
+                });
+                ui.add_space(space::XS);
+                let width = (ui.available_width() - reserve).max(size::CONTROL_HEIGHT);
+                ui.allocate_ui_with_layout(Vec2::new(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.add_space(pad);
                     ui.add(egui::Label::new(job).wrap());
+                    if stacked && let Some(label) = action {
+                        ui.add_space(space::S);
+                        out.action = button(ui, None, label, Kind::Standard).clicked();
+                    }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    if closable {
+                        out.closed = icon_button_flat(ui, icon::CLOSE, "Close").clicked();
+                    }
+                    if !stacked && let Some(label) = action {
+                        out.action = button(ui, None, label, Kind::Standard).clicked();
+                    }
                 });
             });
         });

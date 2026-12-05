@@ -50,6 +50,14 @@ pub enum Setup {
     Blocked,
     MyInfo,
     Settings,
+    /// My info protected and locked, then the file opened: the prompt.
+    Unlock(PathBuf),
+    /// As `Unlock`, with My info skipped for the document.
+    Skipped(PathBuf),
+    /// Settings, setting a My info password.
+    Password,
+    /// Settings scrolled to the password switch, with a password set.
+    Protected,
 }
 
 pub struct Shots {
@@ -109,12 +117,16 @@ impl Shots {
                     screens.push(("saved", Setup::Saved));
                     screens.push(("drop-open", Setup::Drop));
                     screens.push(("reading", Setup::Reading(path.clone())));
-                    screens.push(("ocr-failed", Setup::OcrFailed(path)));
+                    screens.push(("ocr-failed", Setup::OcrFailed(path.clone())));
+                    screens.push(("unlock", Setup::Unlock(path.clone())));
+                    screens.push(("skipped", Setup::Skipped(path)));
                 }
             }
         }
         screens.push(("myinfo", Setup::MyInfo));
         screens.push(("settings", Setup::Settings));
+        screens.push(("password", Setup::Password));
+        screens.push(("protected", Setup::Protected));
         std::fs::create_dir_all(&out).expect("create shots dir");
 
         let (tx, rx) = mpsc::channel::<(String, Arc<ColorImage>)>();

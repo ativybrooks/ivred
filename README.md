@@ -113,10 +113,11 @@ Only these, and nothing else: no logs, cache, temp files or "recent files"
 |---|---|---|
 | Your exports | Where you choose (default: next to the original, as `name_redacted.ext`) | The redacted copy. Never overwrites the original. |
 | `settings.txt` | `%APPDATA%\ivred\` | Plain text, exactly these options: box padding, Hide length, PDF export resolution and page format, and which detection rules are switched off. Never file names, folders or anything from a document. Delete it to reset the settings. |
-| `myinfo.bin` | `%APPDATA%\ivred\` | Only if you save [My info](#my-info): your entries, encrypted with Windows DPAPI for your Windows user (see Limitations). "Delete everything" in the My info window removes it. |
+| `myinfo.bin` | `%APPDATA%\ivred\` | Only if you save [My info](#my-info): your entries, encrypted with Windows DPAPI for your Windows user, and also with your [My info password](#my-info-password) if you set one (see Limitations). "Delete everything" in the My info window removes it. |
 
 Both files in `%APPDATA%\ivred\` are written to a temporary file next to
-them and renamed into place, so a crash never leaves half a file. Copy
+them, flushed to disk and renamed into place, so a crash never leaves half
+a file or loses the old one. Copy
 (Ctrl+C) puts the redacted image or text on the clipboard, kept out of
 clipboard history. The capture-protection switch in Settings is not saved:
 it is on every time IVRed starts.
@@ -194,6 +195,19 @@ found without opening it again.
   two characters ("Rossini" is not "Rossi");
 - two-word values also match reversed ("Rossi, Mario"), and a phone saved
   as `+39 333 1234567` also matches `333 1234567` and `0039 3331234567`.
+
+<a id="my-info-password"></a>**My info password (optional).** In Settings,
+**Protect My info with a password** adds a second lock: someone using your
+Windows account can't read My info either. IVRed asks for the password only
+when you open a document (to search it for your details) or the My info
+window, and locks My info again after 5 minutes unused. Without it the app
+works as usual but doesn't search for My info, and the Marks panel says so
+with **Unlock and search again**. The password is turned into a key with
+Argon2id (64 MiB, 3 passes) and the entries are encrypted with
+XChaCha20-Poly1305 (a fresh random nonce on every save) inside the DPAPI
+layer. Only the key is kept in memory, never the password. **If you forget
+the password, IVRed can't recover My info**: delete it and enter your
+details again.
 
 Values are shown in full only in the My info window; everywhere else they
 are masked like any detection. On fake profiles (949 mentions in text files,
@@ -427,7 +441,8 @@ others; treat these numbers as a regression baseline, not a guarantee.
   encrypted with Windows DPAPI for your Windows user: another user of the
   PC, or someone with only a copy of the file (a backup, a stolen disk
   image), can't read it. A program running as you can, as it can read
-  anything else you can. While the My info window is open the values are on
+  anything else you can; with a [password](#my-info-password) it can still
+  read My info while it is unlocked, or record the password as you type it. While the My info window is open the values are on
   screen (the window is hidden from screen capture by default) and egui keeps
   its own unzeroed copies of the text being edited.
 - **My info matching is strict at the edges.** A value OCR misreads in its

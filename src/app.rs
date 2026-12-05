@@ -5,6 +5,7 @@ use crate::style::{self, Look};
 use crate::widgets::{self, Kind, Severity};
 use marks::Row;
 
+mod lock;
 mod marks;
 use eframe::egui::{
     self, Align, Color32, CursorIcon, FontId, Key, Layout, Margin, Modifiers, Pos2, Rect, RichText, ScrollArea, Sense,
@@ -28,6 +29,7 @@ use ivred::store;
 use ivred::text_io::{self, FileKind};
 use ivred::tokens::{Mode, Palette, icon, radius, size, space};
 use ivred::verify;
+use lock::{Lock, PasswordForm, UnlockFor, UnlockPrompt};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -122,6 +124,14 @@ pub struct IvredApp {
     /// Rows whose value looks like several values but the user said to keep
     /// it as one (by value, so deleting rows doesn't move the choice).
     my_info_keep_whole: Vec<zeroize::Zeroizing<String>>,
+    /// The My info password: none, locked, or unlocked (the key only).
+    lock: Lock,
+    /// The open document was searched without My info (it was locked).
+    my_info_skipped: bool,
+    /// The "Unlock My info" prompt, while it shows.
+    unlock: Option<UnlockPrompt>,
+    /// Settings' dialog that sets, changes or removes the password.
+    password_form: Option<PasswordForm>,
     /// Extra pixels around every image box so no letter edge shows.
     padding: f32,
     /// Widen boxes so their width doesn't reveal the hidden text's length.
@@ -183,6 +193,9 @@ pub struct IvredApp {
     /// Screenshots: keeps a fake export's channel open.
     #[cfg(feature = "harness")]
     shots_export_tx: Option<mpsc::Sender<ExportMessage>>,
+    /// Screenshots: Settings scrolled to the end.
+    #[cfg(feature = "harness")]
+    shots_scroll: bool,
 }
 
 /// How to size the page when a document opens or Fit is pressed.
@@ -198,10 +211,12 @@ impl IvredApp {
     pub fn new(hwnd: WindowId, look: Look) -> Self {
         let store_dir = store::dir();
         let settings = store_dir.as_deref().map(store::load_settings).unwrap_or_default();
-        let (my_info, my_info_error) = match store_dir.as_deref().map(store::load_my_info) {
-            Some(Ok(entries)) => (entries, None),
-            Some(Err(e)) => (Vec::new(), Some(e)),
-            None => (Vec::new(), None),
+        let (my_info, lock, my_info_error) = match store_dir.as_deref().map(store::load_my_info) {
+            Some(Ok(store::MyInfoFile::Open(entries))) => (entries, Lock::Off, None),
+            // Unlocked when a document or the editor is opened.
+            Some(Ok(store::MyInfoFile::Locked(sealed))) => (Vec::new(), Lock::Locked(sealed), None),
+            Some(Err(e)) => (Vec::new(), Lock::Off, Some(e)),
+            None => (Vec::new(), Lock::Off, None),
         };
         let registry = Registry::with_my_info(&my_info);
         let enabled = registry.rules().iter().map(|r| (r.id(), !settings.disabled_rules.contains(r.id()))).collect();
@@ -230,6 +245,10 @@ impl IvredApp {
             my_info_error,
             confirm_delete_my_info: false,
             my_info_keep_whole: Vec::new(),
+            lock,
+            my_info_skipped: false,
+            unlock: None,
+            password_form: None,
             export_job: None,
             blocked: None,
             readable_marks: Vec::new(),
@@ -262,6 +281,8 @@ impl IvredApp {
             shots_frozen: false,
             #[cfg(feature = "harness")]
             shots_export_tx: None,
+            #[cfg(feature = "harness")]
+            shots_scroll: false,
         }
     }
 
@@ -291,6 +312,8 @@ impl IvredApp {
         self.show_settings = false;
         self.my_info_draft = None;
         self.confirm_output = None;
+        self.shots_unlock();
+        self.shots_scroll = false;
         self.shots_drop = false;
         self.error = None;
         self.info = None;
@@ -367,6 +390,24 @@ impl IvredApp {
             }
             Setup::MyInfo => self.toggle_my_info(),
             Setup::Settings => self.show_settings = true,
+            Setup::Unlock(path) => {
+                self.shots_lock();
+                self.open_path(ctx, &path);
+            }
+            Setup::Skipped(path) => {
+                self.shots_lock();
+                self.open_path(ctx, &path);
+                self.unlock = None;
+            }
+            Setup::Protected => {
+                self.shots_protect();
+                self.show_settings = true;
+                self.shots_scroll = true;
+            }
+            Setup::Password => {
+                self.show_settings = true;
+                self.password_form = Some(PasswordForm::new(lock::PasswordAction::Set));
+            }
         }
     }
 
@@ -390,14 +431,17 @@ impl IvredApp {
         self.selected = None;
         self.closed_pages.clear();
         self.drag_from = None;
+        self.my_info_skipped = false;
         self.doc_gen += 1;
     }
 
     fn set_text_doc(&mut self, name: String, text: zeroize::Zeroizing<String>) {
         self.close_doc();
+        self.scanning();
         self.doc = Some(Document::from_text(name, text, &self.registry, self.is_enabled()));
         self.zoom = 1.0;
         self.error = None;
+        self.opened();
     }
 
     fn set_image_doc(&mut self, ctx: &egui::Context, name: String, bytes: &[u8]) {
@@ -425,6 +469,7 @@ impl IvredApp {
         self.doc = Some(Document::from_image(name, image, metadata::list(bytes)));
         self.fit_pending = Some(Fit::Page);
         self.error = None;
+        self.opened();
     }
 
     /// Opens a PDF: shows the first page at once and analyses every page on
@@ -457,6 +502,7 @@ impl IvredApp {
         // Pages are read top to bottom: open them as wide as the window.
         self.fit_pending = Some(Fit::Width);
         self.error = None;
+        self.opened();
     }
 
     /// Renders `page` for the preview (the same resolution the analysis uses,
@@ -494,6 +540,7 @@ impl IvredApp {
             if gen_ != self.doc_gen {
                 continue;
             }
+            self.scanning();
             let Some(mut doc) = self.doc.take() else { return };
             if page == usize::MAX {
                 // The document itself could not be read: every page still
@@ -523,6 +570,7 @@ impl IvredApp {
         if gen_ != self.doc_gen {
             return;
         }
+        self.scanning();
         if let Some(mut doc) = self.doc.take() {
             doc.set_ocr_result(result, &self.registry, self.is_enabled());
             self.doc = Some(doc);
@@ -1487,7 +1535,12 @@ impl IvredApp {
             };
             ui.spacing_mut().item_spacing.x = space::XL;
             let Some(doc) = &self.doc else {
-                ui.label(caption(format!("My info: {}", count(self.my_info.len(), "entry", "entries"))));
+                let my_info = if self.locked() {
+                    "My info: locked".to_string()
+                } else {
+                    format!("My info: {}", count(self.my_info.len(), "entry", "entries"))
+                };
+                ui.label(caption(my_info));
                 ui.label(caption("Fully offline. Only your settings and My info are saved.".into()));
                 return;
             };
@@ -1527,6 +1580,11 @@ impl IvredApp {
     }
 
     fn toggle_my_info(&mut self) {
+        if self.my_info_draft.is_none() && self.locked() {
+            self.ask_unlock(UnlockFor::Editor);
+            return;
+        }
+        self.touch_my_info();
         self.confirm_delete_my_info = false;
         self.my_info_keep_whole.clear();
         self.my_info_draft = match self.my_info_draft.take() {
@@ -1542,6 +1600,8 @@ impl IvredApp {
         self.registry = Registry::with_my_info(&self.my_info);
         self.enabled.entry(myinfo::RULE_ID).or_insert(true);
         let mut doc = self.doc.take()?;
+        self.my_info_skipped = false;
+        self.scanning();
         doc.rescan(&self.registry, self.is_enabled());
         let found = doc.items.iter().filter(|i| i.m.rule_id == myinfo::RULE_ID).count();
         self.doc = Some(doc);
@@ -1555,7 +1615,8 @@ impl IvredApp {
             self.error = Some("My info can't be saved: Windows didn't say where the AppData folder is.".into());
             return;
         };
-        match store::save_my_info(&dir, &entries) {
+        self.touch_my_info();
+        match store::save_my_info(&dir, &entries, self.key()) {
             Ok(()) => {
                 let saved = format!("My info saved ({} {}).", entries.len(), plural(entries.len(), "entry", "entries"));
                 self.my_info = entries;
@@ -1575,6 +1636,7 @@ impl IvredApp {
         match result {
             Ok(()) => {
                 self.my_info.clear();
+                self.lock = Lock::Off;
                 self.my_info_draft = None;
                 self.my_info_error = None;
                 self.confirm_delete_my_info = false;
@@ -1602,11 +1664,12 @@ impl IvredApp {
         let (mut save, mut cancel, mut delete_all) = (false, false, false);
         let mut remove = None;
         let (mut split, mut keep_whole) = (None, None);
-        let place = saved_in(
-            self.shown_store_dir().as_deref(),
-            "Your entries are",
-            ", encrypted for your Windows user (DPAPI)",
-        );
+        let how = if self.protected() {
+            ", encrypted with your password and for your Windows user (DPAPI)"
+        } else {
+            ", encrypted for your Windows user (DPAPI)"
+        };
+        let place = saved_in(self.shown_store_dir().as_deref(), "Your entries are", how);
         let id = egui::Id::unique("ivred-my-info");
         let ((), escape) = widgets::dialog(ctx, id, "My info", size::MY_INFO_WIDTH, |d| {
             d.body(|ui| {
@@ -1791,6 +1854,9 @@ impl IvredApp {
         if !ctx.input(|i| i.pointer.any_down()) {
             self.save_settings();
         }
+        if rescan && self.doc.is_some() {
+            self.scanning();
+        }
         if rescan && let Some(mut doc) = self.doc.take() {
             doc.rescan(&self.registry, self.is_enabled());
             self.doc = Some(doc);
@@ -1862,6 +1928,12 @@ impl IvredApp {
             CaptureProtection::Unavailable => (p.critical, "Not available: Windows refused capture protection."),
         };
         ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
+        ui.add_space(space::M);
+        self.password_settings(ui);
+        #[cfg(feature = "harness")]
+        if self.shots_scroll {
+            ui.scroll_to_cursor(Some(Align::Max));
+        }
         ui.add_space(space::L);
         let note = format!(
             "{} File names and document contents never are.",
@@ -2159,6 +2231,7 @@ impl eframe::App for IvredApp {
         self.poll_ocr();
         self.poll_pages();
         self.poll_export();
+        self.auto_lock(&ctx);
         self.handle_input(&ctx);
 
         let bg = self.look.palette.bg;
@@ -2210,6 +2283,8 @@ impl eframe::App for IvredApp {
 
         self.settings_window(&ctx);
         self.my_info_window(&ctx);
+        self.password_dialog(&ctx);
+        self.unlock_dialog(&ctx);
         self.confirm_dialog(&ctx);
         self.blocked_dialog(&ctx);
         self.drop_overlay(&ctx);

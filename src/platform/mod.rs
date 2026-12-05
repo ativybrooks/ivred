@@ -68,6 +68,11 @@ pub fn unprotect(sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
     imp::unprotect(sealed)
 }
 
+/// Fills `buf` with cryptographically secure random bytes from the OS.
+pub fn random(buf: &mut [u8]) -> Result<(), String> {
+    imp::random(buf)
+}
+
 /// Shows a Save dialog starting in `folder` with `file_name` filled in.
 /// Returns the chosen path and the index of the chosen filter. Not added to
 /// the OS "recent files".

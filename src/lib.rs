@@ -17,6 +17,7 @@ pub mod mask;
 pub mod metadata;
 pub mod myinfo;
 pub mod ocr;
+pub mod password;
 pub mod pdf;
 pub mod platform;
 pub mod raster;
