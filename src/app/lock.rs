@@ -228,6 +228,8 @@ impl IvredApp {
     /// A scan is about to run on the open document: with My info locked it
     /// runs without it, and the Marks panel says so.
     pub(super) fn scanning(&mut self) {
+        // New detections: earlier ticks can't be put back.
+        self.history.clear();
         if self.locked() {
             self.my_info_skipped = true;
         } else {

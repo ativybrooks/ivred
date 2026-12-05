@@ -460,6 +460,9 @@ pub mod size {
     /// Selected-row accent bar.
     pub const SELECTION_BAR: (f32, f32) = (3.0, 16.0);
     pub const DIALOG_WIDTH: f32 = 540.0;
+    /// The keyboard shortcuts dialog, and its keys column.
+    pub const SHORTCUTS_WIDTH: f32 = 640.0;
+    pub const SHORTCUT_KEYS_WIDTH: f32 = 250.0;
     /// Space a dialog keeps from the window edges.
     pub const DIALOG_MARGIN: f32 = 32.0;
     /// Dialog footer: the button row with its padding.
@@ -512,4 +515,7 @@ pub mod icon {
     pub const REVEAL: char = '\u{E7B3}';
     /// Hide it again.
     pub const HIDE: char = '\u{ED1A}';
+    pub const UNDO: char = '\u{E7A7}';
+    pub const REDO: char = '\u{E7A6}';
+    pub const KEYBOARD: char = '\u{E765}';
 }

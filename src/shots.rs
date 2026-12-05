@@ -58,6 +58,10 @@ pub enum Setup {
     Password,
     /// Settings scrolled to the password switch, with a password set.
     Protected,
+    /// The document opened before, as if Space were held.
+    Peek,
+    /// The keyboard shortcuts dialog.
+    Shortcuts,
 }
 
 pub struct Shots {
@@ -110,6 +114,7 @@ impl Shots {
                     screens.push(("error", Setup::Error("report.docx can't be opened. IVRed opens images (PNG, JPG, WebP, BMP), PDFs and text files (TXT, MD, CSV, JSON, LOG).".into())));
                 }
                 if name == "review" {
+                    screens.push(("peek", Setup::Peek));
                     screens.push(("selected", Setup::Select));
                     screens.push(("confirm", Setup::Confirm));
                     screens.push(("exporting", Setup::Exporting));
@@ -123,6 +128,7 @@ impl Shots {
                 }
             }
         }
+        screens.push(("shortcuts", Setup::Shortcuts));
         screens.push(("myinfo", Setup::MyInfo));
         screens.push(("settings", Setup::Settings));
         screens.push(("password", Setup::Password));

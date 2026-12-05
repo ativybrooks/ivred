@@ -5,14 +5,17 @@ use crate::style::{self, Look};
 use crate::widgets::{self, Kind, Severity};
 use marks::Row;
 
+mod history;
 mod lock;
 mod marks;
+mod shortcuts;
 use eframe::egui::{
     self, Align, Color32, CursorIcon, FontId, Key, Layout, Margin, Modifiers, Pos2, Rect, RichText, ScrollArea, Sense,
     Stroke, StrokeKind, TextFormat, TextureHandle, TextureOptions, Vec2,
     containers::scroll_area::{DragScroll, ScrollSource},
     text::LayoutJob,
 };
+use history::History;
 use ivred::analyse::{self, PageResult};
 use ivred::detect::{Confidence, Registry};
 use ivred::document::{Document, Item, MarkState, OcrState, PageState, UNREAD_RULE, burned_box};
@@ -178,6 +181,12 @@ pub struct IvredApp {
     texture: Option<TextureHandle>,
     /// Image-space start point of a box being drawn.
     drag_from: Option<(f32, f32)>,
+    /// Undo and redo of ticks and drawn boxes.
+    history: History,
+    /// Space is held: the document is shown without boxes or outlines.
+    peek: bool,
+    /// The keyboard shortcuts dialog.
+    show_shortcuts: bool,
     /// Scripted README demo (harness builds only).
     #[cfg(feature = "harness")]
     pub demo: Option<crate::demo::Demo>,
@@ -199,6 +208,9 @@ pub struct IvredApp {
     /// Screenshots: show the Caps Lock warning.
     #[cfg(feature = "harness")]
     shots_caps: bool,
+    /// Screenshots: as if Space were held.
+    #[cfg(feature = "harness")]
+    shots_peek: bool,
 }
 
 /// How to size the page when a document opens or Fit is pressed.
@@ -274,6 +286,9 @@ impl IvredApp {
             preview: None,
             texture: None,
             drag_from: None,
+            history: History::default(),
+            peek: false,
+            show_shortcuts: false,
             #[cfg(feature = "harness")]
             demo: None,
             #[cfg(feature = "harness")]
@@ -288,6 +303,8 @@ impl IvredApp {
             shots_scroll: false,
             #[cfg(feature = "harness")]
             shots_caps: false,
+            #[cfg(feature = "harness")]
+            shots_peek: false,
         }
     }
 
@@ -320,6 +337,8 @@ impl IvredApp {
         self.shots_unlock();
         self.shots_scroll = false;
         self.shots_caps = false;
+        self.shots_peek = false;
+        self.show_shortcuts = false;
         self.shots_drop = false;
         self.error = None;
         self.info = None;
@@ -406,6 +425,8 @@ impl IvredApp {
                 self.open_path(ctx, &path);
                 self.unlock = None;
             }
+            Setup::Peek => self.shots_peek = true,
+            Setup::Shortcuts => self.show_shortcuts = true,
             Setup::Protected => {
                 self.shots_protect();
                 self.show_settings = true;
@@ -439,6 +460,7 @@ impl IvredApp {
         self.closed_pages.clear();
         self.drag_from = None;
         self.my_info_skipped = false;
+        self.history.clear();
         self.doc_gen += 1;
     }
 
@@ -1105,7 +1127,21 @@ impl IvredApp {
         }
     }
 
+    /// A dialog is open over the window.
+    fn dialog_open(&self) -> bool {
+        self.show_settings
+            || self.show_shortcuts
+            || self.my_info_draft.is_some()
+            || self.confirm_output.is_some()
+            || self.blocked.is_some()
+            || self.unlock.is_some()
+            || self.password_form.is_some()
+    }
+
     fn handle_input(&mut self, ctx: &egui::Context) {
+        // Keys a focused text field or an open dialog handles itself are
+        // left to it (a text field has its own undo).
+        let free = !self.dialog_open() && !ctx.egui_wants_keyboard_input();
         let (open, paste, save, copy, dropped, zoom) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::COMMAND, Key::O),
@@ -1116,6 +1152,49 @@ impl IvredApp {
                 i.zoom_delta(),
             )
         });
+        if free {
+            let (undo, redo, zoom_in, zoom_out, fit, help) = ctx.input_mut(|i| {
+                // Ctrl+Shift+Z first: Ctrl+Z also matches it.
+                let redo = i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                    || i.consume_key(Modifiers::COMMAND, Key::Y);
+                (
+                    i.consume_key(Modifiers::COMMAND, Key::Z),
+                    redo,
+                    i.consume_key(Modifiers::COMMAND, Key::Equals) || i.consume_key(Modifiers::COMMAND, Key::Plus),
+                    i.consume_key(Modifiers::COMMAND, Key::Minus),
+                    i.consume_key(Modifiers::COMMAND, Key::Num0),
+                    i.consume_key(Modifiers::NONE, Key::F1) || i.consume_key(Modifiers::NONE, Key::Questionmark),
+                )
+            });
+            if undo {
+                self.undo();
+            }
+            if redo {
+                self.redo();
+            }
+            if zoom_in {
+                self.set_zoom(self.zoom * 1.25);
+            }
+            if zoom_out {
+                self.set_zoom(self.zoom / 1.25);
+            }
+            if fit {
+                self.fit();
+            }
+            if help {
+                self.show_shortcuts = true;
+            }
+        }
+        // Hold Space to see the original. A focused control (the Marks
+        // list, a button) keeps Space for itself.
+        let focused = ctx.memory(|m| m.focused().is_some());
+        let peek = free && !focused && self.doc.is_some() && ctx.input(|i| i.key_down(Key::Space));
+        #[cfg(feature = "harness")]
+        let peek = peek || self.shots_peek;
+        if peek != self.peek {
+            self.peek = peek;
+            self.invalidate_preview();
+        }
         if open {
             self.open_dialog(ctx);
         }
@@ -1134,6 +1213,43 @@ impl IvredApp {
         if zoom != 1.0 {
             self.set_zoom(self.zoom * zoom);
         }
+    }
+
+    /// Fits the page in the window (images and PDFs), or back to 100% (text).
+    fn fit(&mut self) {
+        if self.texture.is_some() {
+            self.fit_pending = Some(Fit::Page);
+        } else {
+            self.set_zoom(1.0);
+        }
+    }
+
+    fn undo(&mut self) {
+        if let Some(doc) = &mut self.doc
+            && self.history.undo(doc)
+        {
+            self.after_history();
+        }
+    }
+
+    fn redo(&mut self) {
+        if let Some(doc) = &mut self.doc
+            && self.history.redo(doc)
+        {
+            self.after_history();
+        }
+    }
+
+    /// After undo or redo: copies may have come or gone.
+    fn after_history(&mut self) {
+        let len = self.doc.as_ref().map_or(0, |d| d.items.len());
+        if let Some(Row::Item(i)) = self.selected
+            && i >= len
+        {
+            self.selected = None;
+        }
+        self.drag_from = None;
+        self.invalidate_preview();
     }
 
     fn set_zoom(&mut self, z: f32) {
@@ -1164,24 +1280,42 @@ impl IvredApp {
             }
             ui.separator();
             ui.add_enabled_ui(self.texture.is_some() || self.doc.as_ref().is_some_and(|d| d.text().is_some()), |ui| {
-                if widgets::icon_button(ui, icon::ZOOM_OUT, "Zoom out (Ctrl+scroll)").clicked() {
+                if widgets::icon_button(ui, icon::ZOOM_OUT, "Zoom out (Ctrl+minus or Ctrl+scroll)").clicked() {
                     self.set_zoom(self.zoom / 1.25);
                 }
                 ui.label(RichText::new(format!("{:.0}%", self.zoom * 100.0)).color(p.text_secondary));
-                if widgets::icon_button(ui, icon::ZOOM_IN, "Zoom in (Ctrl+scroll)").clicked() {
+                if widgets::icon_button(ui, icon::ZOOM_IN, "Zoom in (Ctrl+plus or Ctrl+scroll)").clicked() {
                     self.set_zoom(self.zoom * 1.25);
                 }
             });
             ui.add_enabled_ui(self.texture.is_some(), |ui| {
                 let fit = widgets::button(ui, Some(icon::FIT), "Fit", Kind::Standard)
-                    .on_hover_text("Fit the page in the window");
+                    .on_hover_text("Fit the page in the window (Ctrl+0)");
                 if fit.clicked() {
                     self.fit_pending = Some(Fit::Page);
                 }
             });
+            ui.separator();
+            let undo = ui
+                .add_enabled_ui(self.history.can_undo(), |ui| widgets::icon_button(ui, icon::UNDO, "Undo (Ctrl+Z)"))
+                .inner;
+            if undo.clicked() {
+                self.undo();
+            }
+            let redo = ui
+                .add_enabled_ui(self.history.can_redo(), |ui| widgets::icon_button(ui, icon::REDO, "Redo (Ctrl+Y)"))
+                .inner;
+            if redo.clicked() {
+                self.redo();
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::button(ui, Some(icon::SETTINGS), "Settings", Kind::Standard).clicked() {
+                let settings = widgets::button(ui, Some(icon::SETTINGS), "Settings", Kind::Standard)
+                    .on_hover_text("Detection rules, boxes, PDF export and privacy");
+                if settings.clicked() {
                     self.show_settings = !self.show_settings;
+                }
+                if widgets::icon_button(ui, icon::KEYBOARD, "Keyboard shortcuts (F1)").clicked() {
+                    self.show_shortcuts = true;
                 }
                 let my_info = widgets::button(ui, Some(icon::MY_INFO), "My info", Kind::Standard)
                     .on_hover_text("Your own details, always found and redacted");
@@ -1270,6 +1404,20 @@ impl IvredApp {
             });
     }
 
+    /// The text as it is in the file, while Space is held.
+    fn plain_text_preview(&self, text: &str) -> LayoutJob {
+        let p = self.look.palette;
+        let font = FontId::monospace(size::TEXT_DOC_FONT * self.zoom);
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = f32::INFINITY;
+        job.append(
+            &text.replace('\r', ""),
+            0.0,
+            TextFormat { font_id: font, color: p.paper_text, ..Default::default() },
+        );
+        job
+    }
+
     fn build_text_preview(&self, doc: &Document, text: &str) -> LayoutJob {
         let p = self.look.palette;
         let font = FontId::monospace(size::TEXT_DOC_FONT * self.zoom);
@@ -1324,7 +1472,8 @@ impl IvredApp {
         };
         if let Some(text) = doc.text() {
             if self.preview.is_none() {
-                self.preview = Some(self.build_text_preview(doc, text));
+                self.preview =
+                    Some(if self.peek { self.plain_text_preview(text) } else { self.build_text_preview(doc, text) });
             }
             let job = self.preview.clone().expect("built above");
             // Light "paper" so the black boxes stand out in both themes.
@@ -1357,6 +1506,26 @@ impl IvredApp {
             });
             self.image_preview(ui);
         }
+        if self.peek {
+            self.peek_note(ui);
+        }
+    }
+
+    /// While Space is held: says the marks are hidden, over the page.
+    fn peek_note(&self, ui: &egui::Ui) {
+        let p = self.look.palette;
+        let area = ui.max_rect();
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let text = "Original: release Space to show the marks again";
+        let galley = ui.painter().layout_no_wrap(text.into(), font, p.text);
+        let size = galley.size() + Vec2::new(2.0 * space::L, 2.0 * space::S);
+        // At the bottom, where it covers the least of the page.
+        let rect =
+            Rect::from_min_size(Pos2::new(area.center().x - size.x / 2.0, area.bottom() - size.y - space::XXL), size);
+        let painter =
+            ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("ivred_peek")));
+        painter.rect(rect, radius::OVERLAY, p.surface, Stroke::new(1.0, p.stroke), StrokeKind::Inside);
+        painter.galley(rect.min + Vec2::new(space::L, space::S), galley, p.text);
     }
 
     fn image_preview(&mut self, ui: &mut egui::Ui) {
@@ -1372,11 +1541,13 @@ impl IvredApp {
             readable_marks,
             look,
             selected,
+            peek,
             ..
         } = self
         else {
             return;
         };
+        let peek = *peek;
         let Some((iw, ih)) = doc.canvas_size() else { return };
         let page = doc.current_page();
         if let Some(fit) = fit_pending.take() {
@@ -1417,6 +1588,16 @@ impl IvredApp {
             if let Some(target) = scroll_to.take() {
                 ui.scroll_to_rect(burn_rect(&target), Some(Align::Center));
             }
+            // Middle-button drag moves the page around.
+            if resp.dragged_by(egui::PointerButton::Middle) {
+                ui.scroll_with_delta(resp.drag_delta());
+                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            }
+            if peek {
+                // The original: no boxes, outlines or editing.
+                *drag_from = None;
+                return;
+            }
             for item in doc.items.iter().filter(|i| i.page == page) {
                 for b in item.boxes.iter().map(|b| shown(item, b)) {
                     let b = &b;
@@ -1451,12 +1632,12 @@ impl IvredApp {
             }
 
             // Draw a new box by dragging.
-            if resp.drag_started() {
+            if resp.drag_started_by(egui::PointerButton::Primary) {
                 *drag_from = ui.input(|i| i.pointer.press_origin()).map(to_image);
             }
             let current = resp.interact_pointer_pos().map(to_image);
             if let (Some(from), Some(to)) = (*drag_from, current)
-                && resp.dragged()
+                && resp.dragged_by(egui::PointerButton::Primary)
             {
                 let r = PixelRect::from_corners(from, to);
                 let screen = Rect::from_min_max(
@@ -1555,7 +1736,10 @@ impl IvredApp {
             }
             if self.texture.is_some() {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(caption("Drag on the page to add a box. Click a box to remove it.".into()));
+                    ui.label(caption(
+                        "Drag on the page to add a box. Click a box to remove it. Hold Space to see the original."
+                            .into(),
+                    ));
                 });
             }
         });
@@ -2290,10 +2474,13 @@ impl eframe::App for IvredApp {
         self.my_info_window(&ctx);
         self.password_dialog(&ctx);
         self.unlock_dialog(&ctx);
+        self.shortcuts_dialog(&ctx);
         self.confirm_dialog(&ctx);
         self.blocked_dialog(&ctx);
         self.drop_overlay(&ctx);
         self.look.focus_ring(&ctx);
+        // Everything changed this frame is one undo step.
+        self.history.observe(self.doc.as_ref());
 
         #[cfg(feature = "harness")]
         if let Some(demo) = &mut self.demo {
