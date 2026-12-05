@@ -598,7 +598,9 @@ with capture protection off. Release builds do not contain this check.
   boxes); undo/redo for boxes; hold a key to see the original; tooltips and
   a shortcuts overlay; a re-recorded demo GIF
 - [ ] **v2.2:** detection: the phone rule on receipts, better OCR of scans
-  and small or blurred text
+  and small or blurred text; Windows OCR can skip a whole line with runs of
+  the same digit ("4111 1111 1111 1112"): try a second OCR engine or other
+  image preprocessing
 - [ ] **v3:** snip-and-redact hotkey; watched folder with automatic
   redaction (originals kept in an encrypted holding folder for 7 days);
   command line and a git pre-commit hook

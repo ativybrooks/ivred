@@ -708,10 +708,7 @@ impl IvredApp {
                     let state = Document::mark_state(item);
                     let page = if pdf { format!(", page {}", item.page + 1) } else { String::new() };
                     let (head, rest) = match state {
-                        MarkState::Unread => {
-                            let size = item.boxes.first().map(|b| format!(", {:.0} × {:.0} px", b.w, b.h));
-                            ("Not read:", format!("area{page}{}", size.unwrap_or_default()))
-                        }
+                        MarkState::Unread => ("Text OCR couldn't read:", format!("{}{page}", item.m.masked)),
                         _ => ("To check:", format!("{} {}{page}", rule_label(item.m.rule_id), item.m.masked)),
                     };
                     let row = egui::Frame::new()
@@ -1005,7 +1002,8 @@ impl IvredApp {
                     let Some(item) = doc.items.get(f.item) else { continue };
                     let rule =
                         self.registry.rules().iter().find(|r| r.id() == item.m.rule_id).map_or("", |r| r.label());
-                    let page = doc.pdf().map(|_| format!(", page {}", f.page + 1)).unwrap_or_default();
+                    let output = if blocked.what == Output::Copy { "copied" } else { "exported" };
+                    let found = f.found_in.describe(output, doc.pdf().is_some(), f.page);
                     let row = egui::Frame::new()
                         .fill(p.critical_bg)
                         .stroke(if p.mode == Mode::HighContrast { Stroke::new(1.0, p.critical) } else { Stroke::NONE })
@@ -1018,9 +1016,9 @@ impl IvredApp {
                             let mut job = LayoutJob::default();
                             let strong = style::font(ui, style::BODY_STRONG);
                             let body = egui::TextStyle::Body.resolve(ui.style());
-                            job.append("Still readable:", 0.0, TextFormat::simple(strong, p.text));
-                            let rest = format!(" {rule} {}, {}{page}", item.m.masked, f.found_in.label());
-                            job.append(&rest, 0.0, TextFormat::simple(body, p.text));
+                            let value = format!("{rule} {}", item.m.masked);
+                            job.append(&value, 0.0, TextFormat::simple(strong, p.text));
+                            job.append(&format!(" {found}"), 0.0, TextFormat::simple(body, p.text));
                             ui.add(egui::Label::new(job).wrap());
                             if let Some(r) = f.rect {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

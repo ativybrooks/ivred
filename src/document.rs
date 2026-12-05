@@ -722,7 +722,8 @@ fn ocr_items(
                 kind: if continues { UNREAD_CONTINUES_KIND } else { "Text-like area OCR could not read" },
                 range: 0..0,
                 confidence: Confidence::Low,
-                masked: format!("Area {} · {:.0}×{:.0} px at ({:.0}, {:.0})", i + 1, r.w, r.h, r.x, r.y),
+                // Named for people, not by position: Show finds it.
+                masked: format!("Unread text {}", i + 1),
             },
             checked: continues,
             boxes: vec![*r],
@@ -1040,6 +1041,7 @@ mod tests {
         let unread: Vec<&Item> = doc.items.iter().filter(|i| i.m.rule_id == UNREAD_RULE).collect();
         assert_eq!(unread.len(), 1, "the area over text-layer characters was read from the file");
         assert_eq!(unread[0].boxes[0].y, 150.0);
+        assert_eq!(unread[0].m.masked, "Unread text 1", "named for people: no sizes or coordinates");
 
         assert!(doc.items.iter().all(|i| i.page == 0));
         assert_eq!(doc.redaction_boxes_on(0, false).len(), 2);

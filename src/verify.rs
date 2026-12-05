@@ -50,12 +50,16 @@ pub enum FoundIn {
 }
 
 impl FoundIn {
-    pub fn label(self) -> &'static str {
+    /// Where in the output a value was found, for people: `output` is
+    /// "exported" or "copied", `pdf` whether the output is a PDF.
+    pub fn describe(self, output: &str, pdf: bool, page: usize) -> String {
+        let page = page + 1;
         match self {
-            Self::Text => "in the text",
-            Self::TextLayer => "in the PDF's text",
-            Self::FileData => "in the file's data",
-            Self::Ocr => "readable on the image",
+            Self::Text => format!("still found in the {output} text"),
+            Self::TextLayer => format!("still found in the text of page {page} of the {output} PDF"),
+            Self::FileData => format!("still found in the {output} PDF's data"),
+            Self::Ocr if pdf => format!("still found on page {page} of the {output} PDF"),
+            Self::Ocr => format!("still found in the {output} image"),
         }
     }
 }
@@ -418,6 +422,9 @@ mod tests {
         assert!(check_text("password: █████████████\nmail: █████████████████████", &ns).is_empty());
         let f = check_text("password: █████████████\nmail: lia.ferri@example.org", &ns);
         assert_eq!(f, [Finding { item: 0, page: 0, found_in: FoundIn::Text, rect: None }]);
+        assert_eq!(f[0].found_in.describe("exported", false, 0), "still found in the exported text");
+        assert_eq!(FoundIn::Ocr.describe("exported", true, 2), "still found on page 3 of the exported PDF");
+        assert_eq!(FoundIn::Ocr.describe("copied", false, 0), "still found in the copied image");
     }
 
     #[test]

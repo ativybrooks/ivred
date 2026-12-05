@@ -389,18 +389,16 @@ impl IvredApp {
             }
             Row::Item(i) => {
                 let item = &doc.items[i];
-                let rule = if item.m.rule_id == UNREAD_RULE {
-                    "Area not read"
-                } else {
-                    self.registry.label_of(item.m.rule_id)
-                };
+                // Unread areas are named "Unread text N" already.
+                let rule = if item.m.rule_id == UNREAD_RULE { "" } else { self.registry.label_of(item.m.rule_id) };
                 let state = match Document::mark_state(item) {
                     MarkState::Check => ", to check",
                     MarkState::Unread => ", not read",
                     _ => "",
                 };
                 let page = doc.pdf().map(|_| format!(", page {}", item.page + 1)).unwrap_or_default();
-                (Role::CheckBox, Some(item.checked), format!("{rule} {}{state}{page}", item.m.masked))
+                let name = format!("{rule} {}{state}{page}", item.m.masked);
+                (Role::CheckBox, Some(item.checked), name.trim_start().to_string())
             }
         }
     }
