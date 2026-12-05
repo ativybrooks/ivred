@@ -1,4 +1,4 @@
-ivred test fixture. ALL DATA IN THIS FILE IS FAKE.
+IVRed test fixture. ALL DATA IN THIS FILE IS FAKE.
 
 Contact: mario.rossi@example.com, phone +39 333 123 4567, office 02 1234 5678
 IBAN: IT60 X054 2811 1010 0000 0123 456

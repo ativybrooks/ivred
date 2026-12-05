@@ -8,8 +8,11 @@ tools/gen_synth_pdf.py. Writes <out>/<theme>-<screen>.png
 and one contact sheet per screen (<out>/sheet-<screen>.png, the three
 themes side by side).
 
+With --readme, also copies the README's screenshots (light and dark)
+into docs/screenshots/.
+
 Build first:  cargo build --features harness
-Usage:        python tools/make_shots.py <out_dir> [path/to/ivred.exe] [--pdf FILE]
+Usage:        python tools/make_shots.py <out_dir> [path/to/ivred.exe] [--pdf FILE] [--readme]
 """
 
 import os
@@ -21,6 +24,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 THEMES = ["light", "dark", "hc"]
+# README screenshot name -> harness screen.
+README_SHOTS = {"image": "image", "text": "text", "unread": "review"}
 FONTS = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
 
 
@@ -42,6 +47,9 @@ def review_note(path):
 def main():
     args = sys.argv[1:]
     pdf = None
+    readme = "--readme" in args
+    if readme:
+        args.remove("--readme")
     if "--pdf" in args:
         i = args.index("--pdf")
         pdf = args[i + 1]
@@ -74,6 +82,14 @@ def main():
             sheet.paste(im.convert("RGB").resize((w // 2, h // 2), Image.LANCZOS), (i * (w // 2 + 16), 0))
         sheet.save(out / f"sheet-{screen}.png")
     print(f"{len(screens)} screens x {len(THEMES)} themes in {out}")
+    if readme:
+        docs = ROOT / "docs" / "screenshots"
+        docs.mkdir(exist_ok=True)
+        for name, screen in README_SHOTS.items():
+            for theme in ["light", "dark"]:
+                Image.open(out / f"{theme}-{screen}.png").convert("RGB").save(
+                    docs / f"{name}-{theme}.png", optimize=True)
+        print(f"README screenshots in {docs}")
 
 
 if __name__ == "__main__":
