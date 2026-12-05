@@ -2,7 +2,7 @@
 
 use crate::paint;
 use crate::style::{self, Look};
-use crate::widgets::{self, Kind};
+use crate::widgets::{self, Kind, Severity};
 use marks::Row;
 
 mod marks;
@@ -174,6 +174,15 @@ pub struct IvredApp {
     /// Screenshots of every screen (harness builds only).
     #[cfg(feature = "harness")]
     shots: Option<crate::shots::Shots>,
+    /// Screenshots: show the drop zone as if a file were dragged over.
+    #[cfg(feature = "harness")]
+    shots_drop: bool,
+    /// Screenshots: capture while reading or exporting, which then never ends.
+    #[cfg(feature = "harness")]
+    shots_frozen: bool,
+    /// Screenshots: keeps a fake export's channel open.
+    #[cfg(feature = "harness")]
+    shots_export_tx: Option<mpsc::Sender<ExportMessage>>,
 }
 
 /// How to size the page when a document opens or Fit is pressed.
@@ -247,6 +256,12 @@ impl IvredApp {
             demo: None,
             #[cfg(feature = "harness")]
             shots: None,
+            #[cfg(feature = "harness")]
+            shots_drop: false,
+            #[cfg(feature = "harness")]
+            shots_frozen: false,
+            #[cfg(feature = "harness")]
+            shots_export_tx: None,
         }
     }
 
@@ -276,9 +291,67 @@ impl IvredApp {
         self.show_settings = false;
         self.my_info_draft = None;
         self.confirm_output = None;
+        self.shots_drop = false;
+        self.error = None;
+        self.info = None;
+        self.blocked = None;
+        if std::mem::take(&mut self.shots_frozen) {
+            self.export_job = None;
+            self.shots_export_tx = None;
+        }
         match setup {
             Setup::Close => self.close_doc(),
             Setup::Open(path) => self.open_path(ctx, &path),
+            Setup::Drop => self.shots_drop = true,
+            Setup::Reading(path) => {
+                // The result never arrives: the document stays "reading".
+                self.open_path(ctx, &path);
+                self.ocr_rx = None;
+                self.page_rx = None;
+                self.shots_frozen = true;
+            }
+            Setup::OcrFailed(path) => {
+                self.open_path(ctx, &path);
+                self.ocr_rx = None;
+                let registry = &self.registry;
+                if let Some(doc) = &mut self.doc {
+                    doc.set_ocr_result(Err(OcrError::NoLanguage), registry, |_| true);
+                }
+            }
+            Setup::Error(message) => self.error = Some(message),
+            Setup::Saved => {
+                let doc = self.doc.as_ref();
+                let suggested = |d: &Document| Format::from_name(&d.name).map(|f| export::suggested_name(&d.name, f));
+                let file = doc.and_then(suggested).unwrap_or_default();
+                self.info = Some(format!("Saved {file}"));
+            }
+            Setup::Exporting => {
+                let (tx, rx) = mpsc::channel();
+                self.export_job = Some(ExportJob {
+                    gen_: self.doc_gen,
+                    rx,
+                    what: Output::Export,
+                    path: None,
+                    stage: Stage::Checking,
+                    done: 0,
+                    total: 1,
+                });
+                self.shots_export_tx = Some(tx);
+                self.shots_frozen = true;
+            }
+            Setup::Blocked => {
+                let doc = self.doc.as_ref();
+                let item = doc.and_then(|d| d.items.iter().position(|i| i.checked && !i.boxes.is_empty()));
+                if let (Some(doc), Some(item)) = (doc, item) {
+                    let finding = verify::Finding {
+                        item,
+                        page: 0,
+                        found_in: verify::FoundIn::Ocr,
+                        rect: doc.items[item].boxes.first().copied(),
+                    };
+                    self.blocked = Some(Blocked { what: Output::Export, findings: vec![finding] });
+                }
+            }
             Setup::Select => {
                 let doc = self.doc.as_ref();
                 let first = doc.and_then(|d| d.needing_a_look().first().copied()).unwrap_or(0);
@@ -479,7 +552,7 @@ impl IvredApp {
                 Ok(bytes) => self.set_pdf_doc(ctx, name, bytes),
                 Err(e) => self.error = Some(e),
             },
-            None => self.error = Some(format!("Unsupported file type: {name}")),
+            None => self.error = Some(unsupported(&name)),
         }
         if self.error.is_none() {
             self.source = Some(path.to_path_buf());
@@ -872,23 +945,38 @@ impl IvredApp {
                     .wrap(),
                 );
                 ui.add_space(space::S);
+                let p = self.look.palette;
                 for f in &blocked.findings {
                     let Some(item) = doc.items.get(f.item) else { continue };
                     let rule =
                         self.registry.rules().iter().find(|r| r.id() == item.m.rule_id).map_or("", |r| r.label());
                     let page = doc.pdf().map(|_| format!(", page {}", f.page + 1)).unwrap_or_default();
-                    ui.horizontal(|ui| {
-                        ui.label(rule);
-                        ui.label(RichText::new(item.m.masked.as_str()).monospace());
-                        ui.weak(format!("{}{page}", f.found_in.label()));
-                        if let Some(r) = f.rect {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if widgets::button(ui, None, "Show", Kind::Standard).clicked() {
-                                    jump = Some((f.page, r));
-                                }
-                            });
-                        }
+                    let row = egui::Frame::new()
+                        .fill(p.critical_bg)
+                        .stroke(if p.mode == Mode::HighContrast { Stroke::new(1.0, p.critical) } else { Stroke::NONE })
+                        .corner_radius(radius::CONTROL)
+                        .inner_margin(Margin::symmetric(space::M as i8, space::XS as i8));
+                    row.show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            glyph(ui, icon::ERROR, p.critical);
+                            let mut job = LayoutJob::default();
+                            let strong = style::font(ui, style::BODY_STRONG);
+                            let body = egui::TextStyle::Body.resolve(ui.style());
+                            job.append("Still readable:", 0.0, TextFormat::simple(strong, p.text));
+                            let rest = format!(" {rule} {}, {}{page}", item.m.masked, f.found_in.label());
+                            job.append(&rest, 0.0, TextFormat::simple(body, p.text));
+                            ui.add(egui::Label::new(job).wrap());
+                            if let Some(r) = f.rect {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if widgets::button(ui, None, "Show", Kind::Standard).clicked() {
+                                        jump = Some((f.page, r));
+                                    }
+                                });
+                            }
+                        });
                     });
+                    ui.add_space(space::XS);
                 }
             });
             d.footer(|ui| {
@@ -1105,14 +1193,25 @@ impl IvredApp {
                         if copy.clicked() {
                             self.request(&ctx, Output::Copy);
                         }
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new("Export applies the ticked marks to a copy.\nThe original file is not changed.")
+                        if let Some((what, fraction)) = self.progress() {
+                            let block = Vec2::new(size::PROGRESS_WIDTH, ui.available_height());
+                            ui.allocate_ui_with_layout(block, Layout::top_down(Align::Min), |ui| {
+                                ui.label(RichText::new(&what).color(p.text));
+                                ui.add_space(space::XS);
+                                widgets::progress_bar(ui, fraction, size::PROGRESS_WIDTH, &what);
+                            });
+                        } else {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(
+                                        "Export applies the ticked marks to a copy.\nThe original file is not changed.",
+                                    )
                                     .text_style(egui::TextStyle::Name(style::CAPTION.into()))
                                     .color(p.text_secondary),
-                            )
-                            .halign(Align::Max),
-                        );
+                                )
+                                .halign(Align::Max),
+                            );
+                        }
                     });
                 });
             });
@@ -1167,15 +1266,7 @@ impl IvredApp {
     fn preview_area(&mut self, ui: &mut egui::Ui) {
         let p = self.look.palette;
         let Some(doc) = &self.doc else {
-            ui.centered_and_justified(|ui| {
-                ui.label(
-                    RichText::new(
-                        "Drop a file here, or use Open / Paste\n\nText: TXT, MD, CSV, JSON, LOG\nImages: PNG, JPG, WebP, BMP\nPDF",
-                    )
-                    .text_style(egui::TextStyle::Name(style::SUBTITLE.into()))
-                    .weak(),
-                );
-            });
+            self.empty_state(ui);
             return;
         };
         if let Some(text) = doc.text() {
@@ -1391,33 +1482,6 @@ impl IvredApp {
         let p = self.look.palette;
         ui.horizontal(|ui| {
             ui.set_min_height(size::STATUS_HEIGHT);
-            if let Some(job) = &self.export_job {
-                ui.spinner();
-                let n = (job.done + 1).min(job.total);
-                let pages = self.doc.as_ref().and_then(Document::pdf).is_some();
-                ui.label(match (job.stage, pages) {
-                    (Stage::Writing, true) => format!("Exporting page {n} of {}…", job.total),
-                    (Stage::Checking, true) => format!("Checking the export: page {n} of {}…", job.total),
-                    (Stage::Writing, false) => "Preparing…".to_string(),
-                    (Stage::Checking, false) => "Checking that nothing ticked is still readable…".to_string(),
-                });
-                return;
-            }
-            if let Some(err) = &self.error {
-                glyph(ui, icon::ERROR, p.critical);
-                ui.colored_label(p.critical, err);
-                if widgets::button(ui, None, "Dismiss", Kind::Standard).clicked() {
-                    self.error = None;
-                }
-                return;
-            }
-            if let Some(info) = &self.info {
-                ui.colored_label(p.success, info);
-                if widgets::button(ui, None, "OK", Kind::Standard).clicked() {
-                    self.info = None;
-                }
-                return;
-            }
             let caption = |text: String| {
                 RichText::new(text).text_style(egui::TextStyle::Name(style::CAPTION.into())).color(p.text_secondary)
             };
@@ -1806,40 +1870,265 @@ impl IvredApp {
         ui.add(egui::Label::new(RichText::new(note).weak()).wrap());
     }
 
+    /// Over an open document, a file dragged onto the window shows the
+    /// drop zone: dropping opens it in place of the document.
     fn drop_overlay(&self, ctx: &egui::Context) {
         let p = self.look.palette;
-        if ctx.input(|i| i.raw.hovered_files.is_empty()) {
+        if self.doc.is_none() || !self.files_hovered(ctx) {
             return;
         }
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("ivred_drop")));
         let rect = ctx.content_rect();
-        painter.rect_filled(rect, 0.0, p.bg.gamma_multiply(0.92));
+        painter.rect_filled(rect, 0.0, p.bg.gamma_multiply(0.94));
+        let zone = rect.shrink(space::XL);
+        paint_drop_zone(&painter, zone, true, &p);
+        let center = zone.center();
+        let font = style::icon_font(ctx, size::DROP_ICON);
+        let icon_y = center.y - space::XXL - space::L;
+        painter.text(Pos2::new(center.x, icon_y), egui::Align2::CENTER_CENTER, icon::DOWNLOAD, font, p.accent);
         let font = ctx.global_style().text_styles[&egui::TextStyle::Name(style::TITLE.into())].clone();
-        painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Drop to open", font, p.text);
+        painter.text(center, egui::Align2::CENTER_CENTER, "Drop to open", font, p.text);
+        let font = egui::TextStyle::Body.resolve(&ctx.global_style());
+        let note = "It replaces the open document. Your marks and boxes on it are not kept.";
+        let note_y = center.y + space::XL + space::S;
+        painter.text(Pos2::new(center.x, note_y), egui::Align2::CENTER_CENTER, note, font, p.text_secondary);
+    }
+
+    /// A file is being dragged over the window.
+    fn files_hovered(&self, ctx: &egui::Context) -> bool {
+        #[cfg(feature = "harness")]
+        if self.shots_drop {
+            return true;
+        }
+        !ctx.input(|i| i.raw.hovered_files.is_empty())
+    }
+
+    /// What is running, for the band: a description and how far along it
+    /// is (`None`: unknown).
+    fn progress(&self) -> Option<(String, Option<f32>)> {
+        let doc = self.doc.as_ref()?;
+        if let Some(job) = &self.export_job {
+            let n = (job.done + 1).min(job.total);
+            let fraction = (job.total > 1).then(|| job.done as f32 / job.total as f32);
+            let pages = doc.pdf().is_some();
+            let (doing, check) = match job.what {
+                Output::Export => ("Exporting", "Checking the export"),
+                Output::Copy => ("Copying", "Checking the copy"),
+            };
+            let what = match (job.stage, pages) {
+                (Stage::Writing, true) => format!("{doing}: page {n} of {}…", job.total),
+                (Stage::Checking, true) => format!("{check}: page {n} of {}…", job.total),
+                (Stage::Writing, false) => format!("{doing}…"),
+                (Stage::Checking, false) => format!("{check}…"),
+            };
+            return Some((what, fraction));
+        }
+        if let Some(body) = doc.pdf() {
+            let total = body.pages.len();
+            let done = body.pages.iter().filter(|p| !matches!(p.state, PageState::Pending)).count();
+            return (done < total)
+                .then(|| (format!("Reading pages: {done} of {total}…"), Some(done as f32 / total as f32)));
+        }
+        doc.analysing().then(|| ("Reading text (OCR)…".to_string(), None))
+    }
+
+    /// Messages over the document: the last error or confirmation, then
+    /// what couldn't be read in the open document.
+    fn notices(&self) -> Vec<Notice> {
+        let mut out = Vec::new();
+        if let Some(e) = &self.error {
+            out.push(Notice {
+                severity: Severity::Error,
+                title: None,
+                message: e.clone(),
+                dismiss: Some(Dismiss::Error),
+            });
+        }
+        if let Some(info) = &self.info {
+            out.push(Notice {
+                severity: Severity::Success,
+                title: None,
+                message: info.clone(),
+                dismiss: Some(Dismiss::Info),
+            });
+        }
+        if let Some(doc) = &self.doc {
+            out.extend(doc_problems(doc));
+        }
+        out
+    }
+
+    fn notice_bars(&mut self, ui: &mut egui::Ui, notices: Vec<Notice>) {
+        for (i, n) in notices.iter().enumerate() {
+            if i > 0 {
+                ui.add_space(space::XS);
+            }
+            let out = widgets::info_bar(ui, n.severity, n.title.as_deref(), &n.message, None, n.dismiss.is_some());
+            match n.dismiss {
+                Some(Dismiss::Error) if out.closed => self.error = None,
+                Some(Dismiss::Info) if out.closed => self.info = None,
+                _ => {}
+            }
+        }
+    }
+
+    /// No document: the whole window is the drop zone, with Open and Paste
+    /// and the kinds of files that can be opened.
+    fn empty_state(&mut self, ui: &mut egui::Ui) {
+        let p = self.look.palette;
+        let ctx = ui.ctx().clone();
+        let hovered = self.files_hovered(&ctx);
+        let zone = ui.available_rect_before_wrap().shrink2(Vec2::new(0.0, space::XS));
+        paint_drop_zone(ui.painter(), zone, hovered, &p);
+        let content_width = size::EMPTY_STATE_WIDTH.min(zone.width() - 2.0 * space::XL);
+        let content = Rect::from_center_size(zone.center(), Vec2::new(content_width, size::EMPTY_STATE_HEIGHT));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Center)), |ui| {
+            let font = style::icon_font(&ctx, size::DROP_ICON);
+            let color = if hovered { p.accent } else { p.text_secondary };
+            ui.label(RichText::new(icon::DOWNLOAD.to_string()).font(font).color(color));
+            ui.add_space(space::L);
+            let title = if hovered { "Drop to open" } else { "Drop a file here to redact it" };
+            ui.label(RichText::new(title).text_style(egui::TextStyle::Name(style::TITLE.into())).color(p.text));
+            ui.add_space(space::S);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "IVRed finds personal data and secrets, marks them for you to review, then exports a \
+                         blacked-out copy. Nothing leaves this computer.",
+                    )
+                    .color(p.text_secondary),
+                )
+                .halign(Align::Center)
+                .wrap(),
+            );
+            ui.add_space(space::XL);
+            let buttons = ui.horizontal(|ui| {
+                // Centre the pair: egui lays out from the left.
+                let open_w = widgets::button_width(ui, Some(icon::OPEN), "Open file");
+                let paste_w = widgets::button_width(ui, Some(icon::PASTE), "Paste");
+                let used = open_w + paste_w + ui.spacing().item_spacing.x;
+                ui.add_space(((ui.available_width() - used) / 2.0).max(0.0));
+                let open = widgets::button(ui, Some(icon::OPEN), "Open file", Kind::Standard)
+                    .on_hover_text("Open a file (Ctrl+O)");
+                let paste = widgets::button(ui, Some(icon::PASTE), "Paste", Kind::Standard)
+                    .on_hover_text("Paste text or an image from the clipboard (Ctrl+V)");
+                (open.clicked(), paste.clicked())
+            });
+            let (open, paste) = buttons.inner;
+            ui.add_space(space::XXL);
+            let kinds = [
+                ("Images", "PNG, JPG, WebP, BMP"),
+                ("PDF", "Text, forms and scans"),
+                ("Text", "TXT, MD, CSV, JSON, LOG"),
+            ];
+            ui.columns(kinds.len(), |cols| {
+                for (col, (name, what)) in cols.iter_mut().zip(kinds) {
+                    col.vertical_centered(|ui| {
+                        ui.label(RichText::new(name).text_style(egui::TextStyle::Name(style::BODY_STRONG.into())));
+                        ui.label(
+                            RichText::new(what)
+                                .text_style(egui::TextStyle::Name(style::CAPTION.into()))
+                                .color(p.text_secondary),
+                        );
+                    });
+                }
+            });
+            if open {
+                self.open_dialog(&ctx);
+            }
+            if paste {
+                self.paste(&ctx);
+            }
+        });
     }
 }
 
-/// Analysis progress and page errors for a PDF.
-fn pdf_status(ui: &mut egui::Ui, body: &ivred::document::PdfBody, p: &ivred::tokens::Palette) {
-    let total = body.pages.len();
-    let done = body.pages.iter().filter(|p| !matches!(p.state, PageState::Pending)).count();
-    if done < total {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(format!("Reading pages: {done} of {total}…"));
-        });
+/// Why a file can't be opened, with what can.
+fn unsupported(name: &str) -> String {
+    format!(
+        "{name} can't be opened. IVRed opens images (PNG, JPG, WebP, BMP), PDFs and text files \
+         (TXT, MD, CSV, JSON, LOG)."
+    )
+}
+
+/// A message shown in an info bar over the document.
+#[derive(Debug, PartialEq)]
+struct Notice {
+    severity: Severity,
+    title: Option<String>,
+    message: String,
+    /// What closing it clears; `None`: it stays while the document is open.
+    dismiss: Option<Dismiss>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dismiss {
+    Error,
+    Info,
+}
+
+/// What couldn't be read in a document: OCR that didn't run on an image,
+/// PDF pages that couldn't be rendered or read.
+fn doc_problems(doc: &Document) -> Vec<Notice> {
+    let warning = |title: String, message: String| Notice {
+        severity: Severity::Warning,
+        title: Some(title),
+        message,
+        dismiss: None,
+    };
+    if let Some(body) = doc.image() {
+        if let OcrState::Failed(e) = &body.ocr {
+            return vec![warning("Text in this image wasn't read.".into(), e.to_string())];
+        }
+        return Vec::new();
     }
-    for (i, page) in body.pages.iter().enumerate() {
-        match &page.state {
-            PageState::Failed(e) => {
-                _ = ui.colored_label(p.critical, format!("Page {}: could not be read ({e})", i + 1))
-            }
-            PageState::Done { ocr: OcrState::Failed(e), .. } => {
-                ui.colored_label(p.critical, format!("Page {}: {e}", i + 1));
-            }
-            _ => {}
+    let Some(body) = doc.pdf() else { return Vec::new() };
+    let failed: Vec<String> = body
+        .pages
+        .iter()
+        .enumerate()
+        .filter_map(|(i, page)| match &page.state {
+            PageState::Failed(e) => Some(format!("Page {}: {e}", i + 1)),
+            PageState::Done { ocr: OcrState::Failed(e), .. } => Some(format!("Page {}: {e}", i + 1)),
+            _ => None,
+        })
+        .collect();
+    if failed.is_empty() {
+        return Vec::new();
+    }
+    let title = format!("{} couldn't be read.", count(failed.len(), "page", "pages"));
+    vec![warning(title, format!("{} Check by eye and box anything sensitive by hand.", failed.join(" ")))]
+}
+
+/// The dashed outline of the drop zone; accent and tinted while a file is
+/// dragged over it.
+fn paint_drop_zone(painter: &egui::Painter, rect: Rect, active: bool, p: &Palette) {
+    painter.rect_filled(rect, radius::OVERLAY, if active { p.selection } else { p.surface });
+    let color = if active { p.accent } else { p.control_stroke };
+    let width = if active { 2.0 } else { 1.0 };
+    let points = rounded_rect_points(rect, f32::from(radius::OVERLAY));
+    let (dash, gap) = size::DROP_DASH;
+    painter.extend(egui::Shape::dashed_line(&points, Stroke::new(width, color), dash, gap));
+}
+
+/// The outline of a rounded rectangle as a closed polyline.
+fn rounded_rect_points(rect: Rect, r: f32) -> Vec<Pos2> {
+    use std::f32::consts::FRAC_PI_2;
+    let corners = [
+        (Pos2::new(rect.right() - r, rect.top() + r), -FRAC_PI_2),
+        (Pos2::new(rect.right() - r, rect.bottom() - r), 0.0),
+        (Pos2::new(rect.left() + r, rect.bottom() - r), FRAC_PI_2),
+        (Pos2::new(rect.left() + r, rect.top() + r), 2.0 * FRAC_PI_2),
+    ];
+    let mut points = vec![Pos2::new(rect.left() + r, rect.top())];
+    for (c, start) in corners {
+        for k in 0..=6 {
+            let a = start + FRAC_PI_2 * k as f32 / 6.0;
+            points.push(c + r * Vec2::new(a.cos(), a.sin()));
         }
     }
+    points.push(points[0]);
+    points
 }
 
 /// Uploads the image for display, downscaled if it exceeds the GPU's
@@ -1889,25 +2178,34 @@ impl eframe::App for IvredApp {
                 .show_separator_line(false)
                 .show(ui, |ui| self.band(ui));
         }
+        let notices = self.notices();
+        if !notices.is_empty() {
+            egui::Panel::top("notices")
+                .frame(egui::Frame::new().fill(bg).inner_margin(margin(0.0, space::S)))
+                .show_separator_line(false)
+                .show(ui, |ui| self.notice_bars(ui, notices));
+        }
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         let p = self.look.palette;
-        egui::Panel::right("marks")
-            .default_size(size::MARKS_PANEL_WIDTH)
-            .min_size(size::MARKS_PANEL_MIN_WIDTH)
-            .frame(egui::Frame::new().fill(bg).inner_margin(margin(0.0, space::S)))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                // The list sits on a card, like the band.
-                egui::Frame::new()
-                    .fill(p.surface)
-                    .stroke(Stroke::new(1.0, p.stroke))
-                    .corner_radius(radius::OVERLAY)
-                    .inner_margin(Margin::same(space::L as i8))
-                    .show(ui, |ui| {
-                        ui.set_min_size(ui.available_size());
-                        ui.with_layout(Layout::top_down(Align::Min), |ui| self.marks_panel(ui));
-                    });
-            });
+        if self.doc.is_some() {
+            egui::Panel::right("marks")
+                .default_size(size::MARKS_PANEL_WIDTH)
+                .min_size(size::MARKS_PANEL_MIN_WIDTH)
+                .frame(egui::Frame::new().fill(bg).inner_margin(margin(0.0, space::S)))
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    // The list sits on a card, like the band.
+                    egui::Frame::new()
+                        .fill(p.surface)
+                        .stroke(Stroke::new(1.0, p.stroke))
+                        .corner_radius(radius::OVERLAY)
+                        .inner_margin(Margin::same(space::L as i8))
+                        .show(ui, |ui| {
+                            ui.set_min_size(ui.available_size());
+                            ui.with_layout(Layout::top_down(Align::Min), |ui| self.marks_panel(ui));
+                        });
+                });
+        }
         egui::CentralPanel::default_margins().show(ui, |ui| self.preview_area(ui));
 
         self.settings_window(&ctx);
@@ -1926,7 +2224,7 @@ impl eframe::App for IvredApp {
         #[cfg(feature = "harness")]
         if let Some(shots) = &mut self.shots {
             let busy = self.doc.as_ref().is_some_and(Document::analysing) || self.export_job.is_some();
-            shots.after_frame(&ctx, busy);
+            shots.after_frame(&ctx, busy && !self.shots_frozen);
         }
     }
 
@@ -2087,6 +2385,37 @@ mod tests {
         let text = zeroize::Zeroizing::new("one line".to_string());
         let doc = Document::from_text("a.txt".into(), text, &Registry::with_default_rules(), |_| true);
         assert_eq!(status_parts(&doc), ["1 line"]);
+    }
+
+    #[test]
+    fn unread_images_and_pages_get_a_warning() {
+        let img = Rgba { width: 10, height: 10, pixels: zeroize::Zeroizing::new(vec![0; 10 * 10 * 4]) };
+        let mut doc = Document::from_image("a.png".into(), img, Vec::new());
+        assert!(doc_problems(&doc).is_empty(), "nothing to say while reading");
+        doc.set_ocr_result(Err(OcrError::NoLanguage), &Registry::with_default_rules(), |_| true);
+        let problems = doc_problems(&doc);
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].severity, Severity::Warning);
+        assert_eq!(problems[0].title.as_deref(), Some("Text in this image wasn't read."));
+        assert!(problems[0].message.contains("Optical character recognition"));
+        assert_eq!(problems[0].dismiss, None, "stays while the document is open");
+    }
+
+    #[test]
+    fn unsupported_files_say_what_opens() {
+        let m = unsupported("report.docx");
+        assert!(m.starts_with("report.docx can't be opened."));
+        for kind in ["PNG", "PDFs", "TXT"] {
+            assert!(m.contains(kind), "{m}");
+        }
+    }
+
+    #[test]
+    fn drop_zone_outline_is_closed_and_inside() {
+        let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(300.0, 200.0));
+        let points = rounded_rect_points(rect, 8.0);
+        assert_eq!(points.first(), points.last());
+        assert!(points.iter().all(|q| rect.expand(0.01).contains(*q)));
     }
 
     #[test]

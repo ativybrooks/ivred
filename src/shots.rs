@@ -34,6 +34,20 @@ pub enum Setup {
     /// The first mark needing a look selected in the Marks list, with
     /// keyboard focus.
     Select,
+    /// A file dragged over the window.
+    Drop,
+    /// The file opened, still being read (frozen there).
+    Reading(PathBuf),
+    /// The file opened, and OCR found no language installed.
+    OcrFailed(PathBuf),
+    /// An error message.
+    Error(String),
+    /// The confirmation after an export.
+    Saved,
+    /// An export being checked (frozen there).
+    Exporting,
+    /// The export blocked: a ticked value still readable.
+    Blocked,
     MyInfo,
     Settings,
 }
@@ -79,13 +93,23 @@ impl Shots {
         };
         let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
         let theme = opt("--theme").unwrap_or_else(|| "light".into());
-        let mut screens = vec![("empty", Setup::Close)];
+        let mut screens = vec![("empty", Setup::Close), ("drop", Setup::Drop)];
         for (flag, name) in [("--image", "image"), ("--review", "review"), ("--text", "text"), ("--pdf", "pdf")] {
             if let Some(f) = opt(flag) {
-                screens.push((name, Setup::Open(std::path::absolute(f).expect("valid path"))));
+                let path = std::path::absolute(f).expect("valid path");
+                screens.push((name, Setup::Open(path.clone())));
+                if name == "image" {
+                    screens.push(("error", Setup::Error("report.docx can't be opened. IVRed opens images (PNG, JPG, WebP, BMP), PDFs and text files (TXT, MD, CSV, JSON, LOG).".into())));
+                }
                 if name == "review" {
                     screens.push(("selected", Setup::Select));
                     screens.push(("confirm", Setup::Confirm));
+                    screens.push(("exporting", Setup::Exporting));
+                    screens.push(("blocked", Setup::Blocked));
+                    screens.push(("saved", Setup::Saved));
+                    screens.push(("drop-open", Setup::Drop));
+                    screens.push(("reading", Setup::Reading(path.clone())));
+                    screens.push(("ocr-failed", Setup::OcrFailed(path)));
                 }
             }
         }

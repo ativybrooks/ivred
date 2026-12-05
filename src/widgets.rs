@@ -11,7 +11,7 @@ use eframe::egui::{
     self, Align2, Atom, Atoms, Color32, CornerRadius, Frame, Id, IdSalt, Key, Margin, Modifiers, Pos2, Rect, Response,
     RichText, Role, ScrollArea, Stroke, StrokeKind, TextStyle, Ui, Vec2, WidgetInfo, WidgetText, epaint::CircleShape,
 };
-use ivred::tokens::{Palette, radius, size, space, text};
+use ivred::tokens::{Palette, icon, radius, size, space, text};
 
 /// A checkbox: accent fill and a check mark when ticked.
 pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<WidgetText>) -> Response {
@@ -280,4 +280,130 @@ pub fn row_button(ui: &mut Ui, rect: Rect, label: &str) -> Response {
         |ui| ui.add(b),
     )
     .inner
+}
+
+/// How serious an info bar's message is (WinUI InfoBar severities).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
+    Success,
+}
+
+/// What the user did with an info bar.
+#[derive(Default)]
+pub struct InfoBarOut {
+    pub action: bool,
+    pub closed: bool,
+}
+
+/// A message bar in the style of WinUI's InfoBar: a tinted background, the
+/// severity's icon (so colour is never the only cue), an optional bold
+/// title, the message (wrapped), an optional action button and, when
+/// `closable`, a close button.
+pub fn info_bar(
+    ui: &mut Ui,
+    severity: Severity,
+    title: Option<&str>,
+    message: &str,
+    action: Option<&str>,
+    closable: bool,
+) -> InfoBarOut {
+    let p = style::palette(ui.ctx());
+    let (fill, color, glyph) = match severity {
+        Severity::Error => (p.critical_bg, p.critical, icon::ERROR),
+        Severity::Warning => (p.caution_bg, p.caution, icon::WARNING),
+        Severity::Success => (p.success_bg, p.success, icon::COMPLETED),
+    };
+    let mut out = InfoBarOut::default();
+    Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, p.stroke))
+        .corner_radius(radius::CONTROL)
+        .inner_margin(margin(space::L, space::S, space::S, space::S))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.set_min_height(size::CONTROL_HEIGHT);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if closable {
+                    out.closed = icon_button_flat(ui, icon::CLOSE, "Close").clicked();
+                }
+                if let Some(label) = action {
+                    out.action = button(ui, None, label, Kind::Standard).clicked();
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let font = style::icon_font(ui.ctx(), text::ICON);
+                    ui.label(RichText::new(glyph.to_string()).font(font).color(color));
+                    ui.add_space(space::XS);
+                    let mut job = egui::text::LayoutJob::default();
+                    let body = egui::TextFormat {
+                        font_id: TextStyle::Body.resolve(ui.style()),
+                        color: p.text,
+                        ..Default::default()
+                    };
+                    if let Some(title) = title {
+                        let strong = egui::TextFormat { font_id: style::font(ui, style::BODY_STRONG), ..body.clone() };
+                        job.append(title, 0.0, strong);
+                        job.append("  ", 0.0, body.clone());
+                    }
+                    job.append(message, 0.0, body);
+                    ui.add(egui::Label::new(job).wrap());
+                });
+            });
+        });
+    out
+}
+
+/// The width `button` will take, to centre a row of buttons.
+pub fn button_width(ui: &Ui, glyph: Option<char>, label: &str) -> f32 {
+    let font = TextStyle::Body.resolve(ui.style());
+    let text = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER).size().x);
+    let icon = if glyph.is_some() { text::ICON + ui.spacing().icon_spacing } else { 0.0 };
+    (text + icon + 2.0 * ui.spacing().button_padding.x).max(size::CONTROL_HEIGHT)
+}
+
+/// A borderless icon button (the close button of an info bar).
+fn icon_button_flat(ui: &mut Ui, glyph: char, name: &str) -> Response {
+    let p = style::palette(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size::CONTROL_HEIGHT), egui::Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, radius::CONTROL, p.surface_hover);
+    }
+    let font = style::icon_font(ui.ctx(), text::ICON);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, font, p.text);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));
+    resp.on_hover_text(name)
+}
+
+/// A WinUI progress bar: a 1 px rail with a 3 px accent bar. `fraction`
+/// `None` is indeterminate (a moving segment). `label` is what screen
+/// readers hear.
+pub fn progress_bar(ui: &mut Ui, fraction: Option<f32>, width: f32, label: &str) -> Response {
+    let p = style::palette(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, size::PROGRESS_HEIGHT), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let cy = rect.center().y;
+    let rail = Rect::from_min_max(Pos2::new(rect.left(), cy - 0.5), Pos2::new(rect.right(), cy + 0.5));
+    painter.rect_filled(rail, 0.0, p.control_stroke);
+    let bar = |x0: f32, x1: f32| {
+        let r = Rect::from_min_max(Pos2::new(x0, rect.top()), Pos2::new(x1, rect.bottom()));
+        painter.rect_filled(r, size::PROGRESS_HEIGHT / 2.0, p.accent);
+    };
+    match fraction {
+        Some(f) => bar(rect.left(), rect.left() + rect.width() * f.clamp(0.0, 1.0)),
+        None => {
+            // A segment 40% wide crossing the rail every 2 seconds.
+            let t = (ui.input(|i| i.time) / 2.0).fract() as f32;
+            let w = rect.width() * 0.4;
+            let x0 = rect.left() - w + (rect.width() + w) * t;
+            bar(x0.max(rect.left()), (x0 + w).min(rect.right()));
+            ui.ctx().request_repaint();
+        }
+    }
+    let text = match fraction {
+        Some(f) => format!("{label}, {:.0}%", f * 100.0),
+        None => label.to_owned(),
+    };
+    resp.widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, &text));
+    resp
 }

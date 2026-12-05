@@ -88,23 +88,17 @@ impl IvredApp {
             ui.label(RichText::new("Open a file to scan it.").color(p.text_secondary));
             return;
         };
-        if let Some(body) = doc.image() {
-            match &body.ocr {
-                OcrState::Running => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Reading text (OCR)…");
-                    });
-                }
-                OcrState::Done { .. } => {}
-                OcrState::Failed(e) => _ = ui.colored_label(p.critical, e.to_string()),
-            }
-        }
-        if let Some(body) = doc.pdf() {
-            pdf_status(ui, body, &p);
-        }
-        if doc.items.is_empty() && !doc.analysing() {
-            ui.label("Nothing detected.");
+        // Progress is in the band and problems in info bars over the page.
+        if doc.items.is_empty() {
+            let unread = doc.image().is_some_and(|b| matches!(b.ocr, OcrState::Failed(_)));
+            let note = if doc.analysing() {
+                "Marks appear here as the text is read."
+            } else if unread {
+                "The text wasn't read, so nothing was found. Box anything sensitive by hand."
+            } else {
+                "Nothing detected."
+            };
+            ui.add(egui::Label::new(RichText::new(note).color(p.text_secondary)).wrap());
         }
 
         let rows = rows(doc, &self.registry, &self.closed_pages);

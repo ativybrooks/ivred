@@ -142,6 +142,8 @@ pub struct Palette {
     /// Text on a `critical` fill (the confirm button of a destructive action).
     pub critical_text: Color32,
     pub success: Color32,
+    /// Background of a success message (the info bar after an export).
+    pub success_bg: Color32,
     /// Box states as drawn on the document. Every outline gets a 1 px
     /// `state_halo` edge outside it, so it shows on any page colour.
     pub state_visible: Color32,
@@ -201,6 +203,7 @@ impl Palette {
         critical_bg: hex(0xFDE7E9),
         critical_text: hex(0xFFFFFF),
         success: hex(0x0F7B0F),
+        success_bg: hex(0xDFF6DD),
         state_visible: hex(0xE8B800),
         state_check: hex(0xF07800),
         state_unread: hex(0xD230C0),
@@ -246,6 +249,7 @@ impl Palette {
         critical_bg: hex(0x442726),
         critical_text: hex(0x000000),
         success: hex(0x6CCB5F),
+        success_bg: hex(0x393D1B),
         state_visible: hex(0xE8B800),
         state_check: hex(0xF07800),
         state_unread: hex(0xD230C0),
@@ -294,6 +298,7 @@ impl Palette {
             critical_bg: s.window,
             critical_text: s.window,
             success: s.window_text,
+            success_bg: s.window,
             state_visible: s.highlight,
             state_check: s.highlight,
             state_unread: s.highlight,
@@ -328,6 +333,10 @@ impl Palette {
             ("button text on button", self.button_text, self.button),
             ("caution on its background", self.caution, self.caution_bg),
             ("critical on its background", self.critical, self.critical_bg),
+            ("success on its background", self.success, self.success_bg),
+            ("text on caution background", self.text, self.caution_bg),
+            ("text on critical background", self.text, self.critical_bg),
+            ("text on success background", self.text, self.success_bg),
             ("critical text on critical", self.critical_text, self.critical),
             ("critical on surface", self.critical, self.surface),
             ("caution on surface", self.caution, self.surface),
@@ -422,6 +431,15 @@ pub mod radius {
 pub mod size {
     /// Height of buttons and list rows.
     pub const CONTROL_HEIGHT: f32 = 32.0;
+    /// Height of a progress bar (its 3 px bar; the rail is 1 px).
+    pub const PROGRESS_HEIGHT: f32 = 3.0;
+    /// Progress shown in the band while reading or exporting.
+    pub const PROGRESS_WIDTH: f32 = 220.0;
+    /// The empty state's drop zone: icon size, dash pattern, content block.
+    pub const DROP_ICON: f32 = 40.0;
+    pub const DROP_DASH: (f32, f32) = (6.0, 4.0);
+    pub const EMPTY_STATE_WIDTH: f32 = 560.0;
+    pub const EMPTY_STATE_HEIGHT: f32 = 330.0;
     pub const TOOLBAR_HEIGHT: f32 = 48.0;
     pub const BAND_HEIGHT: f32 = 64.0;
     pub const STATUS_HEIGHT: f32 = 32.0;
@@ -487,4 +505,7 @@ pub mod icon {
     pub const NEXT: char = '\u{E76C}';
     pub const ADD: char = '\u{E710}';
     pub const DELETE: char = '\u{E74D}';
+    pub const DOWNLOAD: char = '\u{E896}';
+    pub const COMPLETED: char = '\u{E930}';
+    pub const CLOSE: char = '\u{E711}';
 }
