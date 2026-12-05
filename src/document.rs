@@ -622,6 +622,11 @@ fn ocr_state(result: Result<OcrPage, OcrError>) -> OcrState {
     }
 }
 
+/// The boxes share some area (merely adjacent words don't).
+fn touches(a: &PixelRect, b: &PixelRect) -> bool {
+    a.right().min(b.right()) > a.x.max(b.x) && a.bottom().min(b.bottom()) > a.y.max(b.y)
+}
+
 /// Detections on OCR readings, added to `items`, which may already hold exact
 /// matches from a PDF text layer (those are never replaced). The same value
 /// found by several passes is kept once (the best confidence wins). Unread
@@ -672,6 +677,19 @@ fn ocr_items(
             }
         }
     }
+    // A random-looking string touching a mark of a specific rule is that
+    // same value read by another pass (e.g. 37 of a token's 40 characters):
+    // it is already caught, so it must not ask for a look. Done after all
+    // passes, so the order the passes ran in doesn't matter.
+    let specific: Vec<PixelRect> =
+        items.iter().filter(|o| !Registry::is_catch_all(o.m.rule_id)).flat_map(|o| o.boxes.iter().copied()).collect();
+    let mut index = 0;
+    items.retain(|o| {
+        index += 1;
+        index <= fixed
+            || !Registry::is_catch_all(o.m.rule_id)
+            || !o.boxes.iter().any(|b| specific.iter().any(|s| touches(b, s)))
+    });
     // Unread text is shown unchecked, with a warning: it may be an icon or a
     // line, so the user decides. Unread text touching a detected value on its
     // line is the rest of that token (OCR stopped reading mid-token), so it
@@ -826,6 +844,40 @@ mod tests {
         doc.items[card].checked = false;
         assert_eq!(doc.tick_needing_a_look(), 2);
         assert_eq!(doc.counts(), Counts { redacted: 3, visible: 1, check: 0, unread: 0 });
+    }
+
+    /// shots-m3: one pass read a GitHub token without its ghp_ prefix as a
+    /// random-looking string, another read the whole token. The string must
+    /// not add a "to check" mark, whichever pass came first.
+    #[test]
+    fn random_strings_overlapping_a_specific_mark_are_dropped() {
+        let token = "ghp_8fK2xQmZ7vLw3NcR9tYb1HsJd4Ue6PaGq0Vz".to_string();
+        let partial = &token[4..];
+        // OCR flags random strings only after a label, as on the ticket.
+        let page = |lines: Option<OcrWord>, pass: Option<OcrWord>| OcrPage {
+            language: "en-US".into(),
+            passes: vec![vec![[word("token:", 0.0)].into_iter().chain(pass).collect()]],
+            unread: Vec::new(),
+            lines: vec![[word("token:", 0.0)].into_iter().chain(lines).collect()],
+        };
+        let rules = |doc: &Document| doc.items.iter().map(|i| i.m.rule_id).collect::<Vec<_>>();
+        let registry = Registry::with_default_rules();
+        let new_doc = || {
+            let img = Rgba { width: 600, height: 20, pixels: Zeroizing::new(vec![0; 600 * 20 * 4]) };
+            Document::from_image("x.png".into(), img, Vec::new())
+        };
+
+        // Alone, the partial reading is flagged: the test would catch nothing otherwise.
+        let mut doc = new_doc();
+        doc.set_ocr_result(Ok(page(Some(word(partial, 84.0)), None)), &registry, |_| true);
+        assert_eq!(rules(&doc), ["entropy"]);
+
+        for (first, second) in [(word(partial, 84.0), word(&token, 60.0)), (word(&token, 60.0), word(partial, 84.0))] {
+            let mut doc = new_doc();
+            doc.set_ocr_result(Ok(page(Some(first), Some(second))), &registry, |_| true);
+            assert_eq!(rules(&doc), ["api_keys"]);
+            assert_eq!(doc.counts().needing_a_look(), 0);
+        }
     }
 
     /// pdf_014: OCR read "key: 3342116195:AAnVE1" and stopped; the rest of

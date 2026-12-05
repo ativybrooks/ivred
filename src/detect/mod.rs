@@ -138,6 +138,11 @@ impl Registry {
         &self.rules
     }
 
+    /// Catch-all rules (random-looking strings) give way to any other rule.
+    pub fn is_catch_all(id: &str) -> bool {
+        CATCH_ALL.contains(&id)
+    }
+
     pub fn label_of(&self, id: &str) -> &'static str {
         self.rules.iter().find(|r| r.id() == id).map_or("", |r| r.label())
     }
