@@ -164,6 +164,43 @@ fn other_copies_of_ticked_values_are_redacted() {
     assert!(doc.items.iter().all(|i| i.copy_of.is_none()));
 }
 
+/// Undo puts back ticks, including those of copies; copies follow the
+/// value they copy.
+#[test]
+fn edits_are_put_back_with_their_copies() {
+    use ivred::document::Document;
+    let registry = Registry::with_default_rules();
+    let text = "db_password: Kp9xL2vQ7mZt
+Reminder: the code is Kp9xL2vQ7mZt (in the log as kp9xl2vq7mztOK).
+";
+    let mut doc = Document::from_text("a.txt".into(), zeroize::Zeroizing::new(text.into()), &registry, |_| true);
+    let ticks = |d: &Document| d.items.iter().map(|i| (i.copy_of.is_some(), i.checked)).collect::<Vec<_>>();
+    let start = (doc.edits(), ticks(&doc));
+
+    // A copy unticked by hand, then the value itself: its copies go.
+    let copy = doc.items.iter().position(|i| i.copy_of.is_some()).unwrap();
+    doc.items[copy].checked = false;
+    doc.refresh_copies();
+    let one_copy_off = (doc.edits(), ticks(&doc));
+    let pw = doc.items.iter().position(|i| i.m.rule_id == "password" && i.copy_of.is_none()).unwrap();
+    doc.items[pw].checked = false;
+    doc.refresh_copies();
+    assert!(doc.items.iter().all(|i| i.copy_of.is_none()));
+
+    // Undo, undo: the copies come back, with the hand-made untick.
+    assert!(doc.restore(&one_copy_off.0));
+    assert_eq!(ticks(&doc), one_copy_off.1);
+    assert!(doc.restore(&start.0));
+    assert_eq!(ticks(&doc), start.1);
+    assert_eq!(doc.edits(), start.0);
+
+    // Edits from other detections (another document, a new scan) don't apply.
+    let other =
+        Document::from_text("b.txt".into(), zeroize::Zeroizing::new("nothing here".into()), &registry, |_| true);
+    assert!(!doc.restore(&other.edits()));
+    assert_eq!(ticks(&doc), start.1);
+}
+
 /// Same for a text file: low-confidence items start unticked, a URL ticked.
 #[test]
 fn low_confidence_items_start_unticked_in_a_text_file() {

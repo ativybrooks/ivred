@@ -57,6 +57,30 @@ pub struct Item {
     pub copy_of: Option<usize>,
 }
 
+/// Where a copy is: (page, reading, range in that reading).
+type Spot = (usize, usize, Range<usize>);
+
+/// What the user changes by hand, for undo: the ticks and the boxes they
+/// drew. Copies of ticked values are found again from the ticks, so only
+/// their own ticks are kept (by where they are).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Edits {
+    /// Ticks of the detections themselves (not copies), in order.
+    checked: Vec<bool>,
+    /// Ticks of copies: (page, reading, range) and ticked.
+    copies: Vec<(Spot, bool)>,
+    /// Drawn boxes, per page (one list for an image).
+    manual: Vec<Vec<PixelRect>>,
+}
+
+impl Edits {
+    /// Whether both were taken from the same detections (no page or OCR
+    /// result arrived in between).
+    pub fn same_detections(&self, other: &Edits) -> bool {
+        self.checked.len() == other.checked.len() && self.manual.len() == other.manual.len()
+    }
+}
+
 pub enum OcrState {
     Running,
     Done {
@@ -221,6 +245,54 @@ impl Document {
         }
     }
 
+    /// The ticks and drawn boxes, to put back with [`Document::restore`].
+    pub fn edits(&self) -> Edits {
+        let checked = self.items.iter().filter(|i| i.copy_of.is_none()).map(|i| i.checked).collect();
+        let copies = self
+            .items
+            .iter()
+            .filter(|i| i.copy_of.is_some())
+            .map(|i| ((i.page, i.text_idx, i.m.range.clone()), i.checked))
+            .collect();
+        let manual = match &self.body {
+            Body::Image(b) => vec![b.manual.clone()],
+            Body::Pdf(b) => b.pages.iter().map(|p| p.manual.clone()).collect(),
+            Body::Text(_) => Vec::new(),
+        };
+        Edits { checked, copies, manual }
+    }
+
+    /// Puts back ticks and drawn boxes taken with [`Document::edits`] from
+    /// the same detections. Returns false (and changes nothing) when the
+    /// detections have changed since (a new scan).
+    pub fn restore(&mut self, edits: &Edits) -> bool {
+        let base: Vec<usize> = (0..self.items.len()).filter(|&i| self.items[i].copy_of.is_none()).collect();
+        let pages = match &self.body {
+            Body::Image(_) => 1,
+            Body::Pdf(b) => b.pages.len(),
+            Body::Text(_) => 0,
+        };
+        if base.len() != edits.checked.len() || pages != edits.manual.len() {
+            return false;
+        }
+        for (&i, &checked) in base.iter().zip(&edits.checked) {
+            self.items[i].checked = checked;
+        }
+        self.refresh_copies();
+        for item in self.items.iter_mut().filter(|i| i.copy_of.is_some()) {
+            let key = (item.page, item.text_idx, item.m.range.clone());
+            if let Some((_, checked)) = edits.copies.iter().find(|(k, _)| *k == key) {
+                item.checked = *checked;
+            }
+        }
+        match &mut self.body {
+            Body::Image(b) => b.manual.clone_from(&edits.manual[0]),
+            Body::Pdf(b) => b.pages.iter_mut().zip(&edits.manual).for_each(|(p, m)| p.manual.clone_from(m)),
+            Body::Text(_) => {}
+        }
+        true
+    }
+
     /// Text recognition or page analysis is still running: nothing may be
     /// exported until it finishes.
     pub fn analysing(&self) -> bool {
@@ -366,8 +438,7 @@ impl Document {
     /// change: copies of values no longer ticked go away, and a copy the user
     /// unticked stays unticked. Runs once analysis is done (not per page).
     pub fn refresh_copies(&mut self) {
-        // (page, reading, range) of each copy, and whether it was ticked.
-        type Spot = (usize, usize, Range<usize>);
+        // Where each copy is, and whether it was ticked.
         let old: Vec<(Spot, bool)> = self
             .items
             .iter()
