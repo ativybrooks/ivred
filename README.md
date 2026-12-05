@@ -29,7 +29,7 @@ Nothing leaves your computer. No account, no internet, no tracking.
 </p>
 
 <p align="center">
-  <img src="docs/demo.gif" width="900" alt="IVRed demo: a fake support ticket is dropped on the window, text recognition finds nine items and covers them with black boxes, the GitHub token is unticked (its box becomes a yellow outline) and ticked again, then Export saves a redacted copy">
+  <img src="docs/demo.gif" width="900" alt="IVRed demo: a fake support ticket is dropped on the window, text recognition finds nine values and blacks them out, the email address is unticked (its box becomes a yellow outline) and ticked again, Show original hides every box for a moment, then Export saves a blacked-out copy">
 </p>
 
 ## Why IVRed
@@ -48,12 +48,17 @@ Nothing leaves your computer. No account, no internet, no tracking.
 <tr>
 <td width="33%" valign="top"><b>Images, PDFs and text</b><br>Screenshots and scans (PNG, JPG, WebP, BMP) read with the built-in Windows OCR; PDFs (text, form fields and scanned pages); TXT, MD, CSV, JSON and LOG files.</td>
 <td width="33%" valign="top"><b>Automatic detection</b><br>IBANs, cards, codice fiscale, P.IVA, emails, phones, API keys, passwords, combo lists, wallets, IPs, URLs, random-looking tokens, plus your own details in My info. Every copy of a ticked value is found too. Checksums cut false alarms.</td>
-<td width="33%" valign="top"><b>You stay in control</b><br>Untick what you want to keep, drag to add boxes. Doubtful matches and text OCR could not read are shown for review.</td>
+<td width="33%" valign="top"><b>You stay in control</b><br>Untick what you want to keep, drag to add boxes, undo with Ctrl+Z. Doubtful matches and text OCR could not read are counted above the page and listed before you export.</td>
 </tr>
 <tr>
 <td valign="top"><b>Real redaction, checked</b><br>Black boxes burned into the pixels, text replaced with █, PDFs rebuilt from page images. Every output is re-read before it is saved; if a ticked value can still be read, nothing is saved.</td>
 <td valign="top"><b>Private by design</b><br>No network code, nothing saved but your exports, settings and encrypted My info, hidden from screen capture, clipboard kept out of history.</td>
 <td valign="top"><b>Small and portable</b><br>A zip with the exe and the PDF engine (pdfium.dll). No installer, no account, no runtime to install.</td>
+</tr>
+<tr>
+<td valign="top"><b>Looks like Windows 11</b><br>Follows Windows' light or dark mode, high-contrast themes and text size, with Windows 11 controls, fonts and icons. Colour is never the only cue.</td>
+<td valign="top"><b>Keyboard and screen readers</b><br>Buttons, dialogs and the Marks list work from the keyboard (the list with the arrow keys), and screen readers hear each mark and its state. Press F1 for the shortcuts.</td>
+<td valign="top"><b>Your details, locked</b><br>My info is encrypted for your Windows user and, if you like, with a password of its own, asked for only when it is needed.</td>
 </tr>
 </table>
 
@@ -61,16 +66,51 @@ Nothing leaves your computer. No account, no internet, no tracking.
 
 1. **Download** `ivred-vX.Y.Z-windows-x64.zip` from the [latest release](https://github.com/ativybrooks/ivred/releases/latest), [check it](#download-and-verify), extract it anywhere and run `ivred.exe`. Nothing to install. Keep `pdfium.dll` next to `ivred.exe`: without it PDFs are switched off.
 2. **Open, drop or paste** (Ctrl+V) a screenshot, a PDF or a text file.
-3. **Review** the Detected panel, then **Export** (Ctrl+S) a redacted copy or **Copy** (Ctrl+C) it.
+3. **Review** the Marks list, then **Export** (Ctrl+S) a blacked-out copy or **Copy** (Ctrl+C) it.
 
-While reviewing, hold **Space** to see the original without boxes, and press **Ctrl+Z** to undo a tick or a box. **F1** lists every shortcut.
+The counts above the page are the legend: black boxes are blacked out,
+yellow outlines are left visible, orange dashes need a check and purple
+dots are text OCR couldn't read. Untick a mark to leave it visible, drag on
+the page to add a box, and press **Ctrl+Z** to undo. To compare with the
+original, hold **Space** or click **Show original** (Ctrl+H). If marks still
+need a look when you export, IVRed lists them first, with **Black out these
+and export** to cover them all.
 
 > [!IMPORTANT]
 > OCR can miss text. IVRed flags what it could not read, but always look at the image or scanned page before sharing it.
 
 <p align="center">
-  <img src="docs/screenshots/image.png" width="900" alt="The IVRed window with a redacted support ticket and the Detected panel">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/image-dark.png">
+    <img src="docs/screenshots/image-light.png" width="900" alt="The IVRed window with a support ticket: the counts band above the page, eight values blacked out on the page and the Marks list on the right">
+  </picture>
 </p>
+
+## Keyboard shortcuts
+
+Press **F1** (or **?**) in IVRed to see them all.
+
+| Keys | What they do |
+|---|---|
+| Ctrl+O | Open a file |
+| Ctrl+V | Paste text or an image |
+| Ctrl+S | Export a blacked-out copy |
+| Ctrl+C | Copy the blacked-out result (kept out of clipboard history) |
+| Ctrl+Z | Undo a tick, untick or box |
+| Ctrl+Y or Ctrl+Shift+Z | Redo |
+| Drag on the page | Add a box |
+| Click a box | Remove a box you drew, or untick a mark |
+| Hold Space | See the original, without boxes (when no list or button has focus) |
+| Ctrl+H | Show the original until pressed again, whatever has focus (also the **Show original** button) |
+| Ctrl+plus, Ctrl+minus | Zoom in or out (also Ctrl+scroll) |
+| Ctrl+0 | Fit the page in the window |
+| Middle-button drag | Move around the page |
+| Up, Down, Home, End | Move through the Marks list |
+| Space | Tick or untick the selected mark (a whole category on its row) |
+| Enter | Show the selected mark on the page |
+| Left, Right | Close or open a page in the Marks list |
+| F1 or ? | Show the shortcuts |
+| Escape | Close a dialog |
 
 ## Privacy
 
@@ -95,6 +135,9 @@ While reviewing, hold **Space** to see the original without boxes, and press **C
   once, and pages drawn entirely from their text layer get a single OCR
   pass (scans and pages with images get every pass): on a 12-thread PC a
   20-page text PDF is checked in about 4 s, a 20-page scan in about 30 s.
+- **My info stays locked.** Your own details are encrypted with Windows
+  DPAPI and, if you turn it on, a [password](#my-info-password) of their
+  own. The password itself is never saved.
 - **Hidden from screen capture.** The window is excluded from screenshots,
   screen recordings and screen sharing (`WDA_EXCLUDEFROMCAPTURE`; on Windows
   older than 10 2004 it falls back to showing as a black rectangle). You can
@@ -123,6 +166,13 @@ a file or loses the old one. Copy
 (Ctrl+C) puts the redacted image or text on the clipboard, kept out of
 clipboard history. The capture-protection switch in Settings is not saved:
 it is on every time IVRed starts.
+
+Nothing else is remembered between sessions: not the files you opened, not
+your ticks, boxes or undo history, not the window's size or position. Your
+My info password is never written anywhere; `myinfo.bin` holds only what
+is needed to check it (a random salt and the Argon2id settings), and
+whether a password is set is read from that file, not from
+`settings.txt`.
 
 ## Download and verify
 
@@ -198,18 +248,21 @@ found without opening it again.
 - two-word values also match reversed ("Rossi, Mario"), and a phone saved
   as `+39 333 1234567` also matches `333 1234567` and `0039 3331234567`.
 
-<a id="my-info-password"></a>**My info password (optional).** In Settings,
-**Protect My info with a password** adds a second lock: someone using your
-Windows account can't read My info either. IVRed asks for the password only
+<a id="my-info-password"></a>**My info password (optional).** In
+**Settings → Privacy**, the **Protect My info with a password** switch adds
+a second lock: someone using your Windows account can't read My info
+either. Turning it on asks for the password twice (8 characters or more);
+**Change password…** and turning it off ask for the current one. IVRed asks for the password only
 when you open a document (to search it for your details) or the My info
 window, and locks My info again after 5 minutes unused. Without it the app
 works as usual but doesn't search for My info, and the Marks panel says so
-with **Unlock and search again**. The password is turned into a key with
+with **Unlock and search again**; the unlock prompt also offers **Skip My
+info for this document**. The password is turned into a key with
 Argon2id (64 MiB, 3 passes) and the entries are encrypted with
 XChaCha20-Poly1305 (a fresh random nonce on every save) inside the DPAPI
 layer. Only the key is kept in memory, never the password. **If you forget
 the password, IVRed can't recover My info**: delete it and enter your
-details again.
+details again (the unlock prompt offers **Delete My info**).
 
 Values are shown in full only in the My info window; everywhere else they
 are masked like any detection. On fake profiles (949 mentions in text files,
@@ -218,7 +271,10 @@ images and PDFs, written as people and scanners write them) IVRed redacts
 misses (same first name, phone two digits off, …) and no value in
 the 215 synthetic test documents without My info in them.
 
-<img src="docs/screenshots/text.png" width="900" alt="A text file with every match redacted">
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/text-dark.png">
+<img src="docs/screenshots/text-light.png" width="900" alt="A text file with every match blacked out and the Marks list on the right">
+</picture>
 
 </details>
 
@@ -248,8 +304,8 @@ the 215 synthetic test documents without My info in them.
   as whole words, and a number inside a longer number only when it is the
   whole value, exactly. Untick a copy to leave it visible.
 - **Unread areas.** Regions that look like text but that no pass could read
-  are outlined in purple and listed in the panel; Export and Copy ask before
-  leaving them visible. Dotted lines, underlines, table borders and specks
+  are outlined in purple dots and listed in the Marks list; Export and Copy
+  ask before leaving them visible. Dotted lines, underlines, table borders and specks
   are ignored.
 - **Boxes never end mid-token.** A box on OCR text covers the whole run
   of characters without spaces around the match, so a value that OCR cut
@@ -356,11 +412,14 @@ others; treat these numbers as a regression baseline, not a guarantee.
 - **OCR can miss text.** Windows OCR sometimes skips a whole line (for example
   runs of `1111` in a card number) or misreads characters. IVRed flags areas
   that look like text but that no OCR pass could read; these **unread
-  areas** are outlined in purple, listed in the panel, and Export/Copy ask
+  areas** are outlined in purple, listed in the Marks list, and Export/Copy ask
   before leaving them visible. **Always look at the image before sharing
   it.**
 
-  <img src="docs/screenshots/unread.png" width="900" alt="A line OCR skipped, flagged as unread">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/unread-dark.png">
+    <img src="docs/screenshots/unread-light.png" width="900" alt="A card number OCR skipped, outlined in purple as not read, and a random-looking key outlined in orange dashes to check; both are counted as warnings above the page">
+  </picture>
 
 - **Unread-area flagging still fires on real scans.** Dotted lines,
   underlines, table borders and specks are ignored, but on the 199 FUNSD
@@ -571,7 +630,9 @@ The app icon is the kanji 秘 ("secret") on a red seal. `assets/icon/` holds
 its SVG sources (a 256 px master plus hand-tuned 16, 20, 24 and 32 px
 versions) and the licence of the Yuji Boku font its outline comes from;
 `assets/icon.ico` and `assets/icon.png` are exported from them. `tools/make_demo.py`
-and `tools/make_hero.py` rebuild the README images from fake data.
+and `tools/make_hero.py` rebuild the README images from fake data, and
+`tools/make_shots.py <out_dir> <harness exe> --readme` the screenshots in
+`docs/screenshots/` (light and dark).
 `tools/make_demo_gif.py` records `docs/demo.gif`: it runs a harness build as
 `ivred --demo <image> <frames_dir>`, which plays a scripted sequence with
 injected input and saves each frame with egui's own screenshot command (build
@@ -594,11 +655,12 @@ with capture protection off. Release builds do not contain this check.
   images); a "My info" list (your own name, address, numbers) that is
   always redacted; every output re-read before it is saved; random-looking
   strings; every copy of a ticked value; settings saved
-- [ ] **v2.1:** visual style with light and dark themes following Windows;
-  a better empty screen with a large drop zone; a clearer Detected panel
-  (category colours, and a legend for black, yellow, orange and magenta
-  boxes); undo/redo for boxes; hold a key to see the original; tooltips and
-  a shortcuts overlay; a re-recorded demo GIF
+- [x] **v2.1:** Windows 11 look following light, dark and high-contrast
+  themes; a drop zone when nothing is open; counts above the page that
+  double as the legend; the Marks list with category colours and keyboard
+  navigation; a confirm step listing what still needs a look; undo/redo;
+  Show original (hold Space or Ctrl+H); a shortcuts dialog and tooltips;
+  screen reader support; an optional My info password; a new app icon
 - [ ] **v2.2:** detection: the phone rule on receipts, better OCR of scans
   and small or blurred text; Windows OCR can skip a whole line with runs of
   the same digit ("4111 1111 1111 1112"): try a second OCR engine or other
