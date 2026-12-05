@@ -1388,7 +1388,7 @@ impl IvredApp {
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 let note = ui.available_width() >= size::BAND_NOTE_WIDTH;
-                let words = ui.available_width() >= size::BAND_WORDS_WIDTH;
+                let band_width = ui.available_width();
                 ui.horizontal(|ui| {
                     ui.set_min_height(size::BAND_HEIGHT - 2.0 * space::M);
                     ui.spacing_mut().item_spacing.x = space::S;
@@ -1403,7 +1403,7 @@ impl IvredApp {
                             continue; // text has no OCR
                         }
                         let warn = n > 0 && matches!(state, MarkState::Check | MarkState::Unread);
-                        if words {
+                        if chip_words(band_width, warn) {
                             band_chip(ui, &p, state, n, label, warn, text_doc).on_hover_text(tip);
                         } else {
                             band_chip(ui, &p, state, n, "", warn, text_doc).on_hover_text(format!("{n} {label}. {tip}"));
@@ -2589,7 +2589,7 @@ impl eframe::App for IvredApp {
         if self.doc.is_some() {
             egui::Panel::right("marks")
                 .default_size(size::MARKS_PANEL_WIDTH)
-                .min_size(size::MARKS_PANEL_MIN_WIDTH)
+                .size_range(marks_panel_range(ctx.content_rect().width()))
                 .frame(egui::Frame::new().fill(bg).inner_margin(margin(0.0, space::S)))
                 .show_separator_line(false)
                 .show(ui, |ui| {
@@ -2725,6 +2725,19 @@ fn band_chip(
         .response
 }
 
+/// How wide the Marks panel may be: at most a share of the window, so a
+/// narrow window keeps the page readable.
+fn marks_panel_range(window: f32) -> egui::Rangef {
+    let most = (window * size::MARKS_PANEL_SHARE).max(size::MARKS_PANEL_MIN_WIDTH);
+    egui::Rangef::new(size::MARKS_PANEL_MIN_WIDTH, most)
+}
+
+/// Whether a band count keeps its words ("1 to check"): always for a
+/// warning, otherwise only when the band is wide enough.
+fn chip_words(band_width: f32, warn: bool) -> bool {
+    warn || band_width >= size::BAND_WORDS_WIDTH
+}
+
 /// What the status bar says about a document after its name.
 fn status_parts(doc: &Document) -> Vec<String> {
     let boxes = |n: usize| count(n, "manual box", "manual boxes");
@@ -2774,6 +2787,26 @@ fn ocr_languages(doc: &Document) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marks_panel_leaves_most_of_a_narrow_window_to_the_page() {
+        // The minimum window: the panel takes at most 40%.
+        let narrow = marks_panel_range(720.0);
+        assert!(narrow.max <= 720.0 * 0.4 + 0.5);
+        assert!(narrow.min <= narrow.max);
+        // A wide window still fits the default width.
+        assert!(marks_panel_range(1280.0).contains(size::MARKS_PANEL_WIDTH));
+        // Never below the minimum, however small the window.
+        assert_eq!(marks_panel_range(300.0).max, size::MARKS_PANEL_MIN_WIDTH);
+    }
+
+    #[test]
+    fn warning_counts_keep_their_words_when_narrow() {
+        let narrow = 720.0 - 2.0 * space::L;
+        assert!(chip_words(narrow, true), "1 to check / 1 not read stay");
+        assert!(!chip_words(narrow, false), "plain counts drop their words");
+        assert!(chip_words(size::BAND_WORDS_WIDTH, false));
+    }
 
     #[test]
     fn counts_use_the_singular_for_one() {

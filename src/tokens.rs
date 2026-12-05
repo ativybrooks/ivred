@@ -451,7 +451,9 @@ pub mod size {
     pub const STATUS_HEIGHT: f32 = 32.0;
     pub const CHECKBOX: f32 = 20.0;
     pub const MARKS_PANEL_WIDTH: f32 = 352.0;
-    pub const MARKS_PANEL_MIN_WIDTH: f32 = 280.0;
+    pub const MARKS_PANEL_MIN_WIDTH: f32 = 240.0;
+    /// The most of the window's width the Marks panel takes.
+    pub const MARKS_PANEL_SHARE: f32 = 0.4;
     /// Box-state swatch in the band and dialogs, and its small version in rows.
     pub const SWATCH: (f32, f32) = (24.0, 14.0);
     pub const SWATCH_SMALL: (f32, f32) = (16.0, 10.0);
@@ -473,11 +475,12 @@ pub mod size {
     /// A toggle switch's track.
     pub const SWITCH_WIDTH: f32 = 40.0;
     pub const SWITCH_HEIGHT: f32 = 20.0;
-    /// Narrower than this, toolbar buttons show only their icons.
     /// Narrower than these, the band drops its note on Export, then the
-    /// words after its counts (they move to the tooltips).
+    /// words after its counts that aren't warnings (they move to the
+    /// tooltips).
     pub const BAND_NOTE_WIDTH: f32 = 1060.0;
     pub const BAND_WORDS_WIDTH: f32 = 860.0;
+    /// Narrower than this, toolbar buttons show only their icons.
     pub const TOOLBAR_LABELS_WIDTH: f32 = 980.0;
     /// The keyboard shortcuts dialog, and its keys column.
     pub const SHORTCUTS_WIDTH: f32 = 640.0;

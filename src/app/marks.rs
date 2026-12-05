@@ -298,9 +298,13 @@ impl IvredApp {
                     x += d + space::S;
                 }
                 let name = if rule == UNREAD_RULE { "Not read by OCR" } else { self.registry.label_of(rule) };
-                painter.text(Pos2::new(x, cy), Align2::LEFT_CENTER, name, style::font(ui, style::BODY_STRONG), p.text);
                 let n = spec.items.len().to_string();
-                painter.text(Pos2::new(right, cy), Align2::RIGHT_CENTER, n, caption_font(ui), p.text_secondary);
+                let n = painter.text(Pos2::new(right, cy), Align2::RIGHT_CENTER, n, caption_font(ui), p.text_secondary);
+                // A narrow panel shortens the name, never the count.
+                let mut job = LayoutJob::simple_singleline(name.into(), style::font(ui, style::BODY_STRONG), p.text);
+                job.wrap = egui::text::TextWrapping::truncate_at_width((n.left() - space::S - x).max(0.0));
+                let galley = painter.layout_job(job);
+                painter.galley(Pos2::new(x, cy - galley.size().y / 2.0), galley, p.text);
             }
             Row::Item(i) => {
                 let item = &doc.items[i];
