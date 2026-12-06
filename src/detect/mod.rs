@@ -126,8 +126,8 @@ impl Registry {
         ])
     }
 
-    /// The default rules with the user's "My info" details first, so a
-    /// value that is both (an email address in My info) shows as My info.
+    /// The default rules with the user's "My info" details first. A value
+    /// that is both (an email address in My info) is listed under both.
     pub fn with_my_info(entries: &[crate::myinfo::Entry]) -> Self {
         let mut r = Self::with_default_rules();
         r.rules.insert(0, Box::new(crate::myinfo::MyInfo::new(entries)));
@@ -178,11 +178,17 @@ impl Registry {
         // It is only dropped when a high-confidence match fully covers it.
         // Catch-all rules (random-looking strings) give way to any match of
         // another rule they touch: that string is already caught.
+        // My info is the user's own list, not a kind of value: its matches
+        // and other rules' don't push each other out, so an email address
+        // in My info is also listed as an email address.
         let overlaps = |a: &Range<usize>, b: &Range<usize>| a.start < b.end && b.start < a.end;
+        let mine = |id: &str| id == crate::myinfo::RULE_ID;
         let mut accepted: Vec<(&'static str, Finding)> = Vec::new();
         for (_, id, f) in all {
-            let conflict = accepted.iter().any(|(_, g)| {
-                if CATCH_ALL.contains(&id) || g.confidence == f.confidence {
+            let conflict = accepted.iter().any(|(gid, g)| {
+                if mine(id) != mine(gid) && !CATCH_ALL.contains(&id) && !CATCH_ALL.contains(gid) {
+                    false
+                } else if CATCH_ALL.contains(&id) || g.confidence == f.confidence {
                     overlaps(&f.range, &g.range)
                 } else {
                     g.range.start <= f.range.start && f.range.end <= g.range.end
@@ -192,6 +198,21 @@ impl Registry {
                 accepted.push((id, f));
             }
         }
+        // A My info value inside a longer match of another rule is part of
+        // something else ("giulia.ferraresi" in giulia.ferraresi@example.org,
+        // someone else's address): that rule already covers it.
+        let inside = |f: &Finding| {
+            accepted.iter().any(|(gid, g)| {
+                !mine(gid)
+                    && !CATCH_ALL.contains(gid)
+                    && g.range.start <= f.range.start
+                    && f.range.end <= g.range.end
+                    && g.range != f.range
+            })
+        };
+        let drop: Vec<bool> = accepted.iter().map(|(id, f)| mine(id) && inside(f)).collect();
+        let mut drop = drop.into_iter();
+        accepted.retain(|_| !drop.next().unwrap_or(false));
         accepted.sort_by_key(|(_, f)| f.range.start);
 
         accepted

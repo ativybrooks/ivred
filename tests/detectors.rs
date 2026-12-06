@@ -244,11 +244,10 @@ fn my_info_added_after_opening_is_found_on_rescan() {
     // Typed with stray spaces and a line break, as the old editor allowed.
     let entries = [Entry::new("Name", " Giulia Ferraresi \n"), Entry::new("Phone", "+39 347 555 0192  ")];
     doc.rescan(&Registry::with_my_info(&entries), |_| true);
-    // The name is also found in the email address (punctuation is ignored).
-    assert_eq!(
-        mine(&doc),
-        ["Giulia Ferraresi", "giulia.ferraresi", "+39 347 555 0192", "FERRARESI GIULIA", "0039 347 555 0192"]
-    );
+    // The name inside the email address isn't a My info mark of its own:
+    // the whole address is an email (ticked), so it is covered anyway.
+    assert_eq!(mine(&doc), ["Giulia Ferraresi", "+39 347 555 0192", "FERRARESI GIULIA", "0039 347 555 0192"]);
+    assert!(doc.items.iter().any(|i| i.m.rule_id == "email" && i.checked));
     assert!(doc.items.iter().filter(|i| i.m.rule_id == RULE_ID).all(|i| i.checked));
     let out = doc.redacted_text().unwrap();
     assert!(!out.contains("Ferraresi") && !out.contains("FERRARESI") && !out.contains("555 0192"), "{}", out.as_str());

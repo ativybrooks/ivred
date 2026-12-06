@@ -424,7 +424,7 @@ impl IvredApp {
                     let Some(spec) = rows.iter().find(|s| s.row == row) else { continue };
                     let Some(doc) = &mut self.doc else { continue };
                     let all = spec.items.iter().all(|&i| doc.items[i].checked);
-                    spec.items.iter().for_each(|&i| doc.items[i].checked = !all);
+                    doc.set_checked(&spec.items, !all);
                     changed = true;
                 }
                 Act::Show(Row::Page(p)) => {

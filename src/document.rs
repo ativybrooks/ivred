@@ -346,6 +346,24 @@ impl Document {
         v
     }
 
+    /// Ticks or unticks marks, and with each one the marks of other rules
+    /// on exactly the same text (an email address that is also in My info
+    /// is listed twice): one box, one choice.
+    pub fn set_checked(&mut self, items: &[usize], checked: bool) {
+        let spots: Vec<(usize, usize, Range<usize>)> = items
+            .iter()
+            .filter_map(|&i| self.items.get(i))
+            .filter(|it| it.copy_of.is_none())
+            .map(|it| (it.page, it.text_idx, it.m.range.clone()))
+            .collect();
+        for (i, it) in self.items.iter_mut().enumerate() {
+            let twin = it.copy_of.is_none() && spots.contains(&(it.page, it.text_idx, it.m.range.clone()));
+            if twin || items.contains(&i) {
+                it.checked = checked;
+            }
+        }
+    }
+
     /// Ticks every mark that needs a look, so all of them are blacked out
     /// (the confirm step's "Black out these"). Returns how many.
     pub fn tick_needing_a_look(&mut self) -> usize {
@@ -604,7 +622,14 @@ impl Document {
             Body::Pdf(b) => boxes.extend(b.pages.get(page).into_iter().flat_map(|p| p.manual.iter().copied())),
             Body::Text(_) => {}
         }
-        boxes
+        // A value listed twice (an email address also in My info) has one box.
+        let mut unique: Vec<PixelRect> = Vec::with_capacity(boxes.len());
+        for b in boxes {
+            if !unique.contains(&b) {
+                unique.push(b);
+            }
+        }
+        unique
     }
 }
 
@@ -868,6 +893,38 @@ pub fn layer_boxes(chars: &[(usize, PixelRect)], range: &Range<usize>) -> Vec<Pi
 mod tests {
     use super::*;
     use crate::ocr::OcrWord;
+
+    /// My info added after a document was opened (saved, or unlocked)
+    /// means a new scan: its marks start ticked like any confident match.
+    /// An email address that is also in My info is listed under both, and
+    /// the two marks tick and untick together; someone else's address
+    /// with the same name in it is an email, not My info.
+    #[test]
+    fn my_info_marks_start_ticked_and_twins_tick_together() {
+        let text = "Email: giulia.ferraresi@example.com, not giulia.ferraresi@example.org
+";
+        let mut doc =
+            Document::from_text("a.txt".into(), Zeroizing::new(text.into()), &Registry::with_default_rules(), |_| true);
+        let entry =
+            |v: &str| crate::myinfo::Entry { label: Zeroizing::new(String::new()), value: Zeroizing::new(v.into()) };
+        doc.rescan(
+            &Registry::with_my_info(&[entry("Giulia Ferraresi"), entry("giulia.ferraresi@example.com")]),
+            |_| true,
+        );
+        let mut found: Vec<(&str, String, bool)> =
+            doc.items.iter().map(|i| (i.m.rule_id, doc.matched_str(i).to_string(), i.checked)).collect();
+        found.sort();
+        let com = "giulia.ferraresi@example.com".to_string();
+        let org = "giulia.ferraresi@example.org".to_string();
+        assert_eq!(found, [("email", com.clone(), true), ("email", org.clone(), true), ("myinfo", com.clone(), true)]);
+
+        let email = doc.items.iter().position(|i| i.m.rule_id == "email" && doc.matched_str(i) == com).unwrap();
+        doc.set_checked(&[email], false);
+        let ticked =
+            |rule: &str, v: &str| doc.items.iter().any(|i| i.m.rule_id == rule && doc.matched_str(i) == v && i.checked);
+        assert!(!ticked("myinfo", &com), "its My info twin is unticked with it");
+        assert!(ticked("email", &org), "other marks keep their tick");
+    }
 
     fn word(t: &str, x: f32) -> OcrWord {
         OcrWord { text: Zeroizing::new(t.into()), rect: PixelRect::new(x, 0.0, 8.0 * t.len() as f32, 10.0) }

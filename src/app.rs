@@ -1750,7 +1750,8 @@ impl IvredApp {
                 } else if let Some(i) =
                     doc.items.iter().position(|it| it.page == page && it.boxes.iter().any(|b| hit(&shown(it, b))))
                 {
-                    doc.items[i].checked = !doc.items[i].checked;
+                    doc.set_checked(&[i], !doc.items[i].checked);
+                    doc.refresh_copies();
                 }
             }
             resp.on_hover_cursor(CursorIcon::Crosshair);
