@@ -37,10 +37,10 @@ impl Rule for Passwords {
                 // beats leaking a passphrase with spaces.
                 start..start + line.trim_end().len()
             } else {
-                // key=value: stops at whitespace or common delimiters (URL query,
-                // connection strings, JSON).
-                let len = line.find([' ', '\t', ',', ';', '&', '"', '\'', ')', ']', '}', '<']).unwrap_or(line.len());
-                start..start + len
+                // key=value: stops at whitespace or common delimiters (JSON),
+                // and at & or ; only where another key=value follows (URL
+                // query, connection string): "Tr0ub4dor&3xq" is one password.
+                start..start + value_len(line)
             };
             if !range.is_empty() {
                 out.push(Finding::new(range, Confidence::High));
@@ -48,6 +48,24 @@ impl Rule for Passwords {
         }
         out
     }
+}
+
+/// The length of an unquoted `key=value` value at the start of `line`.
+fn value_len(line: &str) -> usize {
+    lazy_regex!(NEXT_KEY, r"^[A-Za-z0-9_.\-]+=");
+    for (i, c) in line.char_indices() {
+        match c {
+            ' ' | '\t' | ',' | '"' | '\'' | ')' | ']' | '}' | '<' => return i,
+            '&' | ';' => {
+                let after = &line[i + 1..];
+                if after.is_empty() || after.starts_with([' ', '\t']) || NEXT_KEY.is_match(after) {
+                    return i;
+                }
+            }
+            _ => {}
+        }
+    }
+    line.len()
 }
 
 #[cfg(test)]
@@ -60,6 +78,13 @@ mod tests {
         let t = "user=bob password=hunter2 next\nPassword: correct horse battery\n\
                  {\"password\": \"s3cr3t!\"}\nhttps://x.y/?pwd=abc&x=1\nServer=db;Pwd=p@ss;";
         assert_eq!(strs(&Passwords, t), ["hunter2", "correct horse battery", "s3cr3t!", "abc", "p@ss"]);
+    }
+
+    #[test]
+    fn ampersand_and_semicolon_inside_a_value() {
+        let t =
+            "db_password=Tr0ub4dor&3xq\nPWD=a;b;c next\nhttps://x.y/?pwd=abc&user=bob\nServer=db;Pwd=p@ss;Database=x";
+        assert_eq!(strs(&Passwords, t), ["Tr0ub4dor&3xq", "a;b;c", "abc", "p@ss"]);
     }
 
     #[test]
