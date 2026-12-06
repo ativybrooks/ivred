@@ -64,6 +64,8 @@ pub enum Setup {
     Peek,
     /// The document opened before, with Show original on.
     Original,
+    /// The document opened before, with two detection rules switched off.
+    RulesOff,
     /// The document opened before, in the smallest window.
     Narrow,
     /// The keyboard shortcuts dialog.
@@ -124,6 +126,7 @@ impl Shots {
                 if name == "review" {
                     screens.push(("peek", Setup::Peek));
                     screens.push(("original", Setup::Original));
+                    screens.push(("rules-off", Setup::RulesOff));
                     screens.push(("selected", Setup::Select));
                     screens.push(("confirm", Setup::Confirm));
                     screens.push(("exporting", Setup::Exporting));

@@ -89,6 +89,7 @@ impl IvredApp {
             return;
         }
         self.skipped_note(ui);
+        self.rules_off_note(ui);
         let Some(doc) = &self.doc else { return };
         // Progress is in the band and problems in info bars over the page.
         if doc.items.is_empty() {
@@ -374,6 +375,27 @@ impl IvredApp {
             }
         }
         out
+    }
+
+    /// Rules switched off in Settings stay off in every later session, so
+    /// the Marks panel says which ones aren't searched for.
+    fn rules_off_note(&mut self, ui: &mut egui::Ui) {
+        let off: Vec<&str> =
+            self.registry.rules().iter().filter(|r| !self.is_enabled()(r.id())).map(|r| r.label()).collect();
+        if off.is_empty() {
+            return;
+        }
+        let text = format!(
+            "{} {} off in Settings, so not searched for: {}.",
+            off.len(),
+            if off.len() == 1 { "detection rule is" } else { "detection rules are" },
+            off.join(", ")
+        );
+        let out = widgets::info_bar(ui, Severity::Warning, None, &text, &["Settings"], false);
+        if out.action.is_some() {
+            self.show_settings = true;
+        }
+        ui.add_space(space::S);
     }
 
     /// What a screen reader hears for a row.

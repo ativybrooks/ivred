@@ -364,6 +364,10 @@ impl IvredApp {
         self.shots_caps = false;
         self.shots_peek = false;
         self.show_original = false;
+        if self.enabled.values().any(|on| !on) {
+            self.enabled.values_mut().for_each(|on| *on = true);
+            self.rescan_open_doc();
+        }
         self.show_shortcuts = false;
         self.shots_drop = false;
         self.error = None;
@@ -453,6 +457,11 @@ impl IvredApp {
             }
             Setup::Peek => self.shots_peek = true,
             Setup::Original => self.show_original = true,
+            Setup::RulesOff => {
+                self.enabled.insert("phone", false);
+                self.enabled.insert("url", false);
+                self.rescan_open_doc();
+            }
             Setup::Narrow => self.fit_pending = Some(Fit::Page),
             Setup::Shortcuts => self.show_shortcuts = true,
             Setup::MyInfoEmpty => self.my_info_draft = Some(Vec::new()),
@@ -2164,15 +2173,20 @@ impl IvredApp {
         if !ctx.input(|i| i.pointer.any_down()) {
             self.save_settings();
         }
-        if rescan && self.doc.is_some() {
-            self.scanning();
-            self.history.clear();
+        if rescan {
+            self.rescan_open_doc();
         }
-        if rescan && let Some(mut doc) = self.doc.take() {
-            doc.rescan(&self.registry, self.is_enabled());
-            self.doc = Some(doc);
-            self.invalidate_preview();
-        }
+    }
+
+    /// A rule was switched on or off: the open document is searched again,
+    /// with new marks and a new undo history.
+    fn rescan_open_doc(&mut self) {
+        let Some(mut doc) = self.doc.take() else { return };
+        self.scanning();
+        self.history.clear();
+        doc.rescan(&self.registry, self.is_enabled());
+        self.doc = Some(doc);
+        self.invalidate_preview();
     }
 
     /// Settings as Windows 11 lays them out: sections of cards, each
