@@ -226,7 +226,8 @@ this repository's release workflow built.
 | URLs | `http(s)://`, `www.`, `.onion` |
 | Random-looking strings | Tokens and keys with no known prefix: 20+ characters (16+ after a key, secret, token or password label) of mixed letters, digits and symbols that read as random. Always low confidence and unticked; in OCR text only after such a label. Identifiers, file paths, URLs, UUIDs, hashes next to sha/md5/commit, and embedded base64 images are skipped |
 
-Each rule can be switched off in Settings. The panel never shows a full
+Each rule can be switched off in Settings; the Marks panel then says
+which ones are off. The panel never shows a full
 secret, only masked previews such as `IT60***456`.
 
 <a id="my-info"></a>**My info.** Add your own details (name, address,
@@ -236,7 +237,9 @@ Put **one value per entry** (one for the name, one for the email, one for
 the phone): each entry is matched as a whole. If you paste several lines,
 or type values separated by commas or semicolons, the editor offers to
 split them into separate entries, and under each entry it shows examples
-of what it matches. Saving re-scans the open document, so new entries are
+of what it matches. A value that another rule also finds (an email address
+or a phone number in My info) is listed under both, with one box: ticking
+or unticking either does the same to the other. Saving re-scans the open document, so new entries are
 found without opening it again.
 
 - case, accents, spacing and punctuation don't matter, nor do the characters
@@ -637,6 +640,11 @@ and `tools/make_hero.py` rebuild the README images from fake data, and
 `ivred --demo <image> <frames_dir>`, which plays a scripted sequence with
 injected input and saves each frame with egui's own screenshot command (build
 it first with `cargo build --release --features harness`).
+
+`tests/manual_set.rs` opens the seven PDFs of the manual test set
+(`tests/fixtures/manual-set`, made-up data) with default settings and
+compares every mark with the PDF's truth file: what must be found, by which
+rule, ticked or not, and what must not be found. It runs in CI.
 
 `tools/fetch_datasets.py` downloads the public FUNSD and SROIE datasets into
 `test-data/` for false-positive and speed checks on real scans. `test-data/`
