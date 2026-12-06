@@ -123,6 +123,9 @@ impl IvredApp {
             ui.memory_mut(|m| m.set_focus_lock_filter(list_id, arrows));
             let at = position(self.selected);
             let key = |k: Key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+            // Space ticks once per press: a held Space (to see the original)
+            // repeats, and would flip the row back and forth.
+            let space = || ui.input_mut(|i| first_press(i, Key::Space));
             let last = rows.len() - 1;
             let go = |n: usize| acts.push(Act::Select(rows[n].row));
             let mut go = go;
@@ -138,7 +141,7 @@ impl IvredApp {
             if let Some(n) = at {
                 let row = rows[n].row;
                 let page_open = |p: usize| !self.closed_pages.contains(&p);
-                if key(Key::Space) {
+                if space() {
                     acts.push(Act::Toggle(row));
                 }
                 if key(Key::Enter) {
@@ -555,9 +558,42 @@ fn text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
     ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER).size().x)
 }
 
+/// Takes every press of `key` without modifiers from this frame's input,
+/// and says whether one of them was a new press (not a key repeat).
+fn first_press(input: &mut egui::InputState, key: Key) -> bool {
+    let mut first = false;
+    input.events.retain(|e| match e {
+        egui::Event::Key { key: k, pressed: true, repeat, modifiers, .. } if *k == key && modifiers.is_none() => {
+            first |= !*repeat;
+            false
+        }
+        _ => true,
+    });
+    first
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Holding Space repeats it: the row is ticked or unticked once, not
+    /// flipped back and forth until the key is let go.
+    #[test]
+    fn held_space_toggles_once() {
+        let space = |repeat| egui::Event::Key {
+            key: Key::Space,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: Modifiers::NONE,
+        };
+        let mut input = egui::InputState::default();
+        input.events = vec![space(false), space(true), space(true)];
+        assert!(first_press(&mut input, Key::Space));
+        assert!(input.events.is_empty(), "the repeats are used up too");
+        input.events = vec![space(true), space(true)];
+        assert!(!first_press(&mut input, Key::Space), "still held: no new press");
+    }
 
     #[test]
     fn rows_group_items_by_category_and_close_pages() {
