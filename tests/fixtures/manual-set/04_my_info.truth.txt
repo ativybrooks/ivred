@@ -1,0 +1,26 @@
+# My info: every variant of the user's details is found and ticked; the
+# near misses are not matched by My info.
+myinfo Giulia Ferraresi
+myinfo Via dei Tigli 14
+myinfo giulia.ferraresi@example.com
+myinfo +39 347 555 0192
+
+find myinfo ticked Giulia Ferraresi
+find myinfo ticked FERRARESI GIULIA
+find myinfo ticked giulia  ferraresi
+find myinfo ticked Via dei Tigli 14
+find myinfo ticked giulia.ferraresi@example.com
+find email ticked giulia.ferraresi@example.com
+find myinfo ticked +39 347 555 0192
+find phone ticked +39 347 555 0192
+find myinfo ticked 0039 347 555 0192
+find phone ticked 0039 347 555 0192
+find codice_fiscale ticked FRRGLI90D45A944F
+# Someone else's email address: an email, not My info.
+find email ticked giulia.ferraresi@example.org
+
+not any Giuliana Ferrari
+not any Via dei Tigli 41
+not myinfo giulia.ferraresi@example.org
+not myinfo giulia.ferraresi
+not any Bologna

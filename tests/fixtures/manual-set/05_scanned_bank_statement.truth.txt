@@ -1,0 +1,9 @@
+# A scanned page (no text layer): read with OCR. Skipped where Windows
+# has no OCR language.
+find iban ticked IT60X0542811101000000123456
+find email ticked mario.rossi@example.com
+find phone ticked +39 333 123 4567
+find codice_fiscale ticked RSSMRA85T10A562S
+find card ticked 5555 5555 5555 4444
+not any 2.418,55
+not any 30/11/2026

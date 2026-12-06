@@ -1,0 +1,18 @@
+# Three pages of developer secrets (all fake). Tokens are written with a
+# \x escape so secret scanners don't take this file for a leak.
+find ip ticked 10.0.12.44
+find password ticked Tr0ub4dor&3xq
+find api_keys ticked ghp\x5fu8jzPde0IgxLd6GncfBAepfJBd0Kh8oOOL8d
+find url ticked https://status.example.com/incidents/4821
+find api_keys ticked 6996030824:AA1spNxnyVmihAx2O76UMFxFkMxR5Kjp1vR
+find api_keys ticked xoxb\x2d276018955597-9711471049746-4Qwb8DwkNhFdnXsiVpzz63Ff
+find email ticked ops-team@example.net
+find phone ticked +39 02 5550 1234
+find api_keys ticked AKIAK2Z9RI19R0WYOJFL
+find api_keys ticked AIza\x6aoQoaF1LlqsajAIxNKu8iS2G8NPRVdD53X8
+find email ticked anna.verdi@example.com
+find combo_list ticked Gattino!2024
+find email ticked paolo.neri@example.com
+find combo_list ticked qwerty12345
+find card ticked 4000 0566 5566 5556
+not any Ticket #4821

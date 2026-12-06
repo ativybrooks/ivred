@@ -1,0 +1,10 @@
+# Random-looking strings are flagged to check (unticked); ordinary long
+# strings are not.
+find entropy unticked VvVqE1SkHbn88HxjSI6bWHtP3fS2qHx6
+find entropy unticked vTCQCyEZDz/TddJ8HyS5SUkCnD8z
+find entropy unticked k9vnEN5N1aE6PwZPf1Qh6yYTZq
+find url ticked https://www.example.com/blog/how-to-make-risotto
+not any C:\Users\Public\Documents\report_final_v2.docx
+not any 550e8400-e29b-41d4-a716-446655440000
+not any cccc3fc1626e53a13043b026c48bbf33feff9243
+not any supercalifragilisticexpialidocious
