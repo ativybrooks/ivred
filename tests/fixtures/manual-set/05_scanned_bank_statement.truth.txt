@@ -7,3 +7,5 @@ find codice_fiscale ticked RSSMRA85T10A562S
 find card ticked 5555 5555 5555 4444
 not any 2.418,55
 not any 30/11/2026
+
+band 5 0 0 0

@@ -317,11 +317,29 @@ impl Document {
     }
 
     /// How many marks are in each state (hand-drawn boxes, on every page,
-    /// count as blacked out).
+    /// count as blacked out). A value listed under two rules (an email
+    /// address also in My info) is one box on the page, so it counts once.
     pub fn counts(&self) -> Counts {
         let mut c = Counts::default();
+        let mut seen: Vec<(usize, usize, Range<usize>)> = Vec::new();
         for item in &self.items {
-            match Self::mark_state(item) {
+            let mut state = Self::mark_state(item);
+            if item.copy_of.is_none() && item.m.rule_id != UNREAD_RULE {
+                let spot = (item.page, item.text_idx, item.m.range.clone());
+                if seen.contains(&spot) {
+                    continue;
+                }
+                // Blacked out if either of the two is ticked.
+                if self
+                    .items
+                    .iter()
+                    .any(|o| o.copy_of.is_none() && o.checked && (o.page, o.text_idx, o.m.range.clone()) == spot)
+                {
+                    state = MarkState::Redacted;
+                }
+                seen.push(spot);
+            }
+            match state {
                 MarkState::Redacted => c.redacted += 1,
                 MarkState::Visible => c.visible += 1,
                 MarkState::Check => c.check += 1,
@@ -924,6 +942,9 @@ mod tests {
             |rule: &str, v: &str| doc.items.iter().any(|i| i.m.rule_id == rule && doc.matched_str(i) == v && i.checked);
         assert!(!ticked("myinfo", &com), "its My info twin is unticked with it");
         assert!(ticked("email", &org), "other marks keep their tick");
+        // The band counts boxes: the twins are one value, left visible.
+        let c = doc.counts();
+        assert_eq!((c.redacted, c.visible), (1, 1));
     }
 
     fn word(t: &str, x: f32) -> OcrWord {

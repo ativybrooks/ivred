@@ -5,6 +5,8 @@
 //! `vendor/pdfium` (run `tools/fetch_pdfium.ps1` once); the scanned page
 //! is skipped with a note where Windows has no OCR language.
 
+mod ocr_skip;
+
 use ivred::analyse;
 use ivred::detect::Registry;
 use ivred::document::{Document, OcrState, PageState};
@@ -16,8 +18,17 @@ use zeroize::Zeroizing;
 
 enum Line {
     MyInfo(String),
-    Find { rule: String, ticked: bool, value: String },
-    Not { rule: Option<String>, value: String },
+    Find {
+        rule: String,
+        ticked: bool,
+        value: String,
+    },
+    Not {
+        rule: Option<String>,
+        value: String,
+    },
+    /// The band's counts: blacked out, left visible, to check, not read.
+    Band([usize; 4]),
 }
 
 fn parse(truth: &str) -> Vec<Line> {
@@ -40,6 +51,10 @@ fn parse(truth: &str) -> Vec<Line> {
                     _ => bad(),
                 };
                 Line::Find { rule: rule.into(), ticked, value: unescape(value) }
+            }
+            "band" => {
+                let n: Vec<usize> = rest.split(' ').map(|n| n.parse().unwrap_or_else(|_| bad())).collect();
+                Line::Band(n.try_into().unwrap_or_else(|_| bad()))
             }
             "not" => {
                 let (rule, value) = rest.split_once(' ').unwrap_or_else(|| bad());
@@ -90,7 +105,7 @@ struct Found {
 /// Opens a PDF the way the app does (pages analysed in order, each added
 /// as it arrives) with default settings. `None` when a page needs OCR and
 /// Windows has no OCR language.
-fn scan(path: &Path, my_info: &[Entry]) -> Option<Vec<Found>> {
+fn scan(path: &Path, my_info: &[Entry]) -> Option<(Vec<Found>, [usize; 4])> {
     let registry = Registry::with_my_info(my_info);
     let bytes = std::fs::read(path).unwrap();
     let pages = pdf::page_count(&bytes).unwrap();
@@ -109,21 +124,22 @@ fn scan(path: &Path, my_info: &[Entry]) -> Option<Vec<Found>> {
             _ => panic!("page not read"),
         }
     }
-    Some(
-        doc.items
-            .iter()
-            .map(|i| Found {
-                rule: i.m.rule_id.into(),
-                value: doc.matched_str(i).into(),
-                ticked: i.checked,
-                page: i.page + 1,
-            })
-            .collect(),
-    )
+    let found = doc
+        .items
+        .iter()
+        .map(|i| Found {
+            rule: i.m.rule_id.into(),
+            value: doc.matched_str(i).into(),
+            ticked: i.checked,
+            page: i.page + 1,
+        })
+        .collect();
+    let c = doc.counts();
+    Some((found, [c.redacted, c.visible, c.check, c.unread]))
 }
 
 /// Every problem with one file, as lines for the failure message.
-fn check(found: &[Found], truth: &[Line]) -> Vec<String> {
+fn check(found: &[Found], band: [usize; 4], truth: &[Line]) -> Vec<String> {
     let mut problems = Vec::new();
     let mut used = vec![false; found.len()];
     for line in truth {
@@ -161,7 +177,12 @@ fn check(found: &[Found], truth: &[Line]) -> Vec<String> {
                     }
                 }
             }
-            Line::MyInfo(_) => {}
+            Line::Band(want) if *want != band => {
+                problems.push(format!(
+                    "band shows {band:?} (blacked out, left visible, to check, not read), should show {want:?}"
+                ));
+            }
+            Line::Band(_) | Line::MyInfo(_) => {}
         }
     }
     for (f, _) in found.iter().zip(&used).filter(|(_, u)| !**u) {
@@ -209,11 +230,11 @@ fn manual_set_finds_exactly_what_it_should() {
                 _ => None,
             })
             .collect();
-        let Some(found) = scan(pdf, &my_info) else {
-            eprintln!("{name}: skipped, no OCR language installed");
+        let Some((found, band)) = scan(pdf, &my_info) else {
+            ocr_skip::no_ocr_language(&format!("manual set, {name}"));
             continue;
         };
-        for p in check(&found, &truth) {
+        for p in check(&found, band, &truth) {
             report.push(format!("{name}: {p}"));
         }
     }

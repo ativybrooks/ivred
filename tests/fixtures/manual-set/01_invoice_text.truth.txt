@@ -8,3 +8,5 @@ find card ticked 5555 5555 5555 4444
 not any 2026/118
 not any 1.464,00
 not any 09/29
+
+band 6 0 0 0

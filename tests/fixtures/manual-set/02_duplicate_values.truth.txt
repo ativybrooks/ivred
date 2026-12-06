@@ -3,3 +3,5 @@ find iban ticked IT11K0306909606100000067890
 find iban ticked IT11K0306909606100000067890
 find email ticked luca.bianchi@example.org
 find email ticked luca.bianchi@example.org
+
+band 4 0 0 0

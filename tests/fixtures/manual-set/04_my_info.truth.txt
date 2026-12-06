@@ -24,3 +24,7 @@ not any Via dei Tigli 41
 not myinfo giulia.ferraresi@example.org
 not myinfo giulia.ferraresi
 not any Bologna
+
+# 12 marks but 9 boxes: the email and both phone numbers are listed
+# under My info and under their own rule.
+band 9 0 0 0
