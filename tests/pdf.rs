@@ -2,6 +2,8 @@
 //! (run `tools/fetch_pdfium.ps1` once). The PDFs are written by hand here,
 //! with made-up data, so PDFium is tested on files it did not produce.
 
+mod ocr_skip;
+
 use ivred::analyse;
 use ivred::detect::{Registry, Source};
 use ivred::document::Document;
@@ -526,7 +528,7 @@ fn verification_finds_values_left_in_the_output() {
     let r = verify::check_pdf(&out, &needles, &[], 2, ocr, |n| done.push(n)).unwrap();
     assert_eq!(done, [1, 2]);
     if !r.ocr_checked {
-        eprintln!("skipped the OCR half: no OCR language installed");
+        ocr_skip::no_ocr_language("OCR half of the PDF output check");
         return;
     }
     assert!(r.findings.is_empty(), "boxed export flagged: {:?}", r.findings);

@@ -4,6 +4,8 @@
 
 #![cfg(windows)]
 
+mod ocr_skip;
+
 use ivred::detect::{Confidence, Registry};
 use ivred::document::{Document, OcrState, UNREAD_RULE};
 use ivred::ocr::OcrError;
@@ -15,7 +17,7 @@ fn scan(fixture: &str) -> Option<Document> {
     let image = decode_image(&std::fs::read(path).unwrap()).unwrap();
     let result = ivred::platform::ocr(&image);
     if matches!(result, Err(OcrError::NoLanguage)) {
-        eprintln!("skipped: no OCR language installed");
+        ocr_skip::no_ocr_language(fixture);
         return None;
     }
     let mut doc = Document::from_image(fixture.into(), image, Vec::new());
@@ -144,7 +146,7 @@ fn ocr_on_several_threads_reads_the_same_as_alone() {
     };
     for passes in [Passes::Full, Passes::One] {
         let alone = match ivred::platform::ocr_with(&image, passes) {
-            Err(OcrError::NoLanguage) => return eprintln!("skipped: no OCR language installed"),
+            Err(OcrError::NoLanguage) => return ocr_skip::no_ocr_language("OCR on several threads"),
             r => words(&r.unwrap()),
         };
         assert!(!alone.is_empty());

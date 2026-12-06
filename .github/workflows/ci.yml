@@ -31,8 +31,26 @@ jobs:
       - name: Fetch PDFium (pinned, SHA-256 checked)
         shell: pwsh
         run: ./tools/fetch_pdfium.ps1
+      - name: Install a Windows OCR language
+        # The OCR tests (and the scanned page of the manual set) need one.
+        # Installed, IVRED_REQUIRE_OCR=1 makes a missing language fail the
+        # tests; if it can't be installed, the skip is a visible warning.
+        shell: pwsh
+        run: |
+          $name = "Language.OCR~~~en-US~0.0.1.0"
+          try {
+            if ((Get-WindowsCapability -Online -Name $name).State -ne "Installed") {
+              Add-WindowsCapability -Online -Name $name | Out-Null
+            }
+          } catch { Write-Host "Add-WindowsCapability failed: $_" }
+          if ((Get-WindowsCapability -Online -Name $name).State -eq "Installed") {
+            "IVRED_REQUIRE_OCR=1" >> $env:GITHUB_ENV
+            Write-Host "OCR language installed: en-US. OCR tests must run."
+          } else {
+            Write-Host "::warning::SKIPPED: no OCR language could be installed, so OCR tests are skipped"
+            "> [!WARNING]`n> SKIPPED: no OCR language could be installed, so OCR tests are skipped.`n" >> $env:GITHUB_STEP_SUMMARY
+          }
       - name: Tests
-        # OCR tests skip themselves when the runner has no OCR language.
         run: cargo test --locked --all-features
 
   deny:
