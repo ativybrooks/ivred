@@ -295,6 +295,24 @@ pub fn unskew(r: PixelRect, angle_deg: f32, width: f32, height: f32) -> PixelRec
     PixelRect::from_corners((x0, y0), (x1, y1))
 }
 
+/// Code fonts (Consolas, Cascadia) draw a slashed zero, which OCR reads as
+/// "Ø": in a word with digits, or made of it alone, it is a zero.
+fn slashed_zeros(word: &str) -> std::borrow::Cow<'_, str> {
+    let slashed = |c: char| matches!(c, 'Ø' | 'ø');
+    if word.contains(slashed) && (word.contains(|c: char| c.is_ascii_digit()) || word.chars().all(slashed)) {
+        word.replace(slashed, "0").into()
+    } else {
+        word.into()
+    }
+}
+
+/// An email address OCR split after its dots, as in monospace fonts
+/// ("mario. rossi@example. com"): the space is not part of it.
+fn split_address(left: &str, right: &str) -> bool {
+    let after_dot = left.ends_with('.') && right.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit());
+    (after_dot || right.starts_with('.')) && (left.contains('@') || right.contains('@'))
+}
+
 /// Gaps between OCR words below this fraction of the line height are not
 /// spaces (a space is about 0.4-0.6 of the word height in common fonts).
 const JOIN_GAP: f32 = 0.3;
@@ -558,12 +576,16 @@ impl OcrText {
             heights.sort_by(f32::total_cmp);
             let line_h = heights.get(heights.len() / 2).copied().unwrap_or(0.0);
             for (i, w) in words.iter().enumerate() {
-                if i > 0 && w.rect.x - words[i - 1].rect.right() >= JOIN_GAP * line_h {
+                if i > 0
+                    && w.rect.x - words[i - 1].rect.right() >= JOIN_GAP * line_h
+                    && !split_address(&text[text.rfind([' ', '\n']).map_or(0, |i| i + 1)..], &w.text)
+                {
                     text.push(' ');
                 }
                 let start = text.len();
-                text.push_str(&w.text);
-                spans.push(WordSpan { range: start..text.len(), line, rect: w.rect, chars: w.text.chars().count() });
+                let word = slashed_zeros(&w.text);
+                text.push_str(&word);
+                spans.push(WordSpan { range: start..text.len(), line, rect: w.rect, chars: word.chars().count() });
             }
         }
         Self { text, spans }
@@ -668,6 +690,30 @@ mod unskew_tests {
         // Gaps of 2 px (punctuation split) vs 10 px (a real space) at 20 px height.
         let line = vec![w("Sito:", 0.0, 50.0), w("https", 60.0, 50.0), w(":", 112.0, 4.0), w("//x.eu", 118.0, 60.0)];
         assert_eq!(&*OcrText::new(&[line]).text, "Sito: https://x.eu");
+    }
+
+    #[test]
+    fn code_font_readings_are_mended() {
+        let w = |t: &str, x: f32| OcrWord {
+            text: Zeroizing::new(t.into()),
+            rect: PixelRect::new(x, 0.0, 10.0 * t.chars().count() as f32, 20.0),
+        };
+        let words = |ts: &[&str]| {
+            let mut x = 0.0;
+            ts.iter()
+                .map(|t| {
+                    let r = w(t, x);
+                    x += r.rect.w + 12.0;
+                    r
+                })
+                .collect::<Vec<_>>()
+        };
+        let t = OcrText::new(&[words(&["Mail:", "mario.", "rossi.fake@example", ".", "com"])]);
+        assert_eq!(&*t.text, "Mail: mario.rossi.fake@example.com");
+        let t = OcrText::new(&[words(&["IBAN:", "IT6ø", "XØ54", "ØØØØ", "Øst", "fine.", "next"])]);
+        assert_eq!(&*t.text, "IBAN: IT60 X054 0000 Øst fine. next");
+        // Byte ranges follow the mended text.
+        assert_eq!(t.boxes_for(&(6..10)), vec![PixelRect::new(62.0, 0.0, 40.0, 20.0)]);
     }
 
     #[test]
@@ -902,7 +948,7 @@ mod tests {
         assert_eq!(at("+39333"), "+393331234567", "grows to the end, keeps the label");
         assert_eq!(at("next"), "next", "a whole word doesn't grow");
         assert_eq!(at("http://www"), "http://www .casalodi.com/", "a space after www isn't the end");
-        assert_eq!(at("rossi@"), "mario. rossi@example.com");
+        assert_eq!(at("rossi@"), "mario.rossi@example.com", "a split address is read whole");
         assert_eq!(at("Next"), "Next", "a sentence end doesn't join");
         let first = t.text.find("3342116195").unwrap();
         let boxes = t.boxes_for(&t.token_range(&(first..first + 10)));
