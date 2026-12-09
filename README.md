@@ -60,6 +60,9 @@ Nothing leaves your computer. No account, no internet, no tracking.
 <td valign="top"><b>Keyboard and screen readers</b><br>Buttons, dialogs and the Marks list work from the keyboard (the list with the arrow keys), and screen readers hear each mark and its state. Press F1 for the shortcuts.</td>
 <td valign="top"><b>Your details, locked</b><br>My info is encrypted for your Windows user and, if you like, with a password of its own, asked for only when it is needed.</td>
 </tr>
+<tr>
+<td colspan="3" valign="top"><b>Live mode</b><br>Share a window in a call without its secrets: IVRed shows a copy of it, a few times a second, with what it finds blacked out. Share the "IVRed Live" window instead of the original; if IVRed can't read the window, the copy shows nothing. <a href="#live-mode">How it works</a>.</td>
+</tr>
 </table>
 
 ## Quick start
@@ -204,6 +207,29 @@ but only after checking the zip's checksum, so you know it is exactly what
 this repository's release workflow built.
 
 ## Details
+
+<details>
+<summary><b>Live mode</b></summary>
+
+<br>
+
+<a id="live-mode"></a>Click **Live**, pick a window and click **Start**. A
+second window, "IVRed Live: <title>", shows the chosen window with every
+value IVRed finds (and every area it can't read) blacked out. In Teams,
+Zoom or Meet, share that window, not the original or your whole screen.
+
+- Each frame is read with one Windows OCR pass and checked with all your
+  enabled rules and My info, and only then shown: a value found in a frame
+  is boxed in that very frame, never a frame later.
+- If the window is closed, minimised or can't be captured, or OCR fails,
+  the copy shows "Paused" and nothing of the window.
+- It is as good as one OCR pass: a value OCR misreads is not found, and
+  there is no review step. Look at the copy before you share it.
+- A full-HD window is refreshed about 7 times a second on a laptop;
+  details and measurements in [docs/live-mode.md](docs/live-mode.md).
+- My info must be unlocked to start, so your own details are hidden too.
+
+</details>
 
 <details>
 <summary><b>What it detects</b> (13 categories)</summary>
