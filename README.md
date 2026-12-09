@@ -655,16 +655,16 @@ To try a rule change on those datasets in seconds instead of a full OCR run:
 ```
 .venv\Scripts\python tools\corpus_text.py        # -> test-data/corpus-text/{sroie,funsd}
 cargo run --release --example corpus_hits -- test-data\corpus-text\sroie > hits.tsv
-.venv\Scripts\python tools\rule_report.py text hits.tsv 626 --phones
-.venv\Scripts\python tools\rule_report.py batch <batch_out_dir> --phones
+.venv\Scripts\python tools\rule_report.py text hits.tsv 626 --labels
+.venv\Scripts\python tools\rule_report.py batch <batch_out_dir> --labels
 ```
 
 `corpus_hits` scans the datasets' own transcriptions as OCR text;
 `rule_report.py` counts ticked and unticked marks per rule (the bar for a
 new rule: none ticked and at most 1 unticked per 100 documents) and, with
-`--phones`, scores the phone rule on SROIE against
-`tools/labels/sroie_phones.tsv` (real phone numbers, labelled by hand;
-positions only, no dataset text).
+`--labels`, scores the phone and card rules on SROIE against
+`tools/labels/sroie_phones.tsv` and `sroie_cards.tsv` (the real numbers,
+labelled by hand; positions only, no dataset text).
 
 For screenshots, debug builds honour `IVRED_DEV_ALLOW_CAPTURE=1` to start
 with capture protection off. Release builds do not contain this check.

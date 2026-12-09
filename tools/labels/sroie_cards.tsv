@@ -1,0 +1,9 @@
+# Real card numbers in the SROIE ground-truth text (tools/corpus_text.py):
+# doc, line, start, end (character offsets in the line). Labelled by hand
+# for v2.2 (payment cards and loyalty cards); no dataset text is stored here.
+img_019	28	0	16
+img_063	32	0	16
+img_064	32	0	16
+img_180	34	0	16
+img_182	28	0	16
+img_351	46	1	20
