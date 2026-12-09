@@ -69,3 +69,20 @@ What the spike found and fixed on the way:
 - Large windows (over 4096 px a side) are not mirrored.
 - `examples/live_window.rs` captures one real window as Live mode does
   and prints what was read and found: for checking an app by hand.
+
+## The OCR mends on the file corpora
+
+The code-font mends change how every image is read, so the v2.2 corpora
+were rerun with the v3 build (full OCR, both engines):
+
+| Set | v2.2.0-rc1 | v3 |
+|---|---|---|
+| synth: redacted / flagged | 92.6% / 95.6% | 92.6% / 95.6% |
+| synth-pdf | 97.8% / 99.0% | 97.9% / 99.0% |
+| synth-new | 82.1% / 86.9% | 82.1% / 86.9% |
+| FUNSD: ticked / shown | 79 / 4 | 79 / 4 |
+| SROIE: wrong phone ticks / shown (by line) | 2 / 46 | 2 / 47 |
+| SROIE: wrong card ticks / shown | 0 / 13 | 0 / 13 |
+
+No rule ticked anything new. (The two SROIE phone ticks are real numbers
+the labels miss; see docs/v2.2-detection.md.)

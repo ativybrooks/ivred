@@ -60,6 +60,6 @@ smallest. One line each, with the reason.
 - **Fail closed: a frame is shown only after it is redacted.** A failed OCR, or 3 failed captures in a row, blanks the mirror with "Paused"; one failed capture keeps the last redacted frame (windows fail now and then while resizing).
 - **One Windows OCR pass per frame, no second engine.** The full set of passes plus PaddleOCR takes about 3 s per frame; one pass takes 80-124 ms. Areas OCR can't read are blacked out instead.
 - **An unread area takes in the read words with digits next to it on its line.** In the spike OCR read "Card:" but not the number after it, and the unread-area box alone left part of the number visible.
-- **OCR mends for code fonts: Ø/ø in a word with digits reads as 0, and an address split at a dot or around '@' is joined.** Consolas text in Notepad hid an email and an IBAN without them. Applies to every image, so FUNSD, SROIE and the synthetic sets were rerun (see below).
+- **OCR mends for code fonts: Ø/ø in a word with digits reads as 0, and an address split at a dot or around '@' is joined.** Consolas text in Notepad hid an email and an IBAN without them. Applies to every image, so FUNSD, SROIE and the synthetic sets were rerun: no new marks, same recall (docs/live-mode.md).
 - **Start is disabled while My info is locked.** Live mode would otherwise run without the user's own values and show them.
 - **Auto-lock waits while Live mode runs.** Locking would stop the redaction mid-call.
