@@ -253,6 +253,7 @@ impl IvredApp {
         let Lock::Open { used, .. } = &self.lock else { return };
         let busy = self.my_info_draft.is_some()
             || self.password_form.is_some()
+            || self.live.is_some()
             || self.doc.as_ref().is_some_and(ivred::document::Document::analysing);
         if busy {
             self.touch_my_info();

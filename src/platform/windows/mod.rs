@@ -5,6 +5,7 @@ mod dialog;
 mod dpapi;
 mod icon;
 mod keyboard;
+mod live;
 mod ocr;
 mod random;
 
@@ -15,5 +16,6 @@ pub use dialog::{pick_open_file, pick_save_file};
 pub use dpapi::{protect, unprotect};
 pub use icon::set_window_icon;
 pub use keyboard::caps_lock_on;
+pub use live::{capture_window, list_windows};
 pub use ocr::ocr;
 pub use random::random;

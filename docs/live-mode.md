@@ -1,0 +1,71 @@
+# Live mode: spike and decision
+
+Live mode shows a copy of another window (a mirror) with what IVRed finds
+blacked out, for sharing in a video call instead of the window itself.
+
+## How it works
+
+A worker thread, a few times a second:
+
+1. captures the chosen window's client area (`PrintWindow` with
+   `PW_RENDERFULLCONTENT`: works when other windows cover it, including
+   GPU-drawn browsers);
+2. reads it with one Windows OCR pass;
+3. runs every enabled rule (My info included) and blacks out every value
+   found, every area that looks like text but was not read, and the
+   numbers next to such an area;
+4. only then publishes the frame.
+
+The mirror is its own window, the only one of IVRed's that screen sharing
+can see (the main window keeps its capture protection). It shows published
+frames only. If capture keeps failing (window closed or minimised) or OCR
+fails, it shows "Paused" and nothing of the window: it fails closed. A
+frame is never shown with the boxes of another frame, so scrolling can
+not move text out from under its box.
+
+## Go / no-go
+
+The bar: no frame with an unredacted *detected* value reaches the mirror in
+testing, and it stays usable on a normal PC.
+
+`examples/live_spike.rs` runs the shipped code path (`platform::capture_window`,
+`live::redact_frame`) on a test window that scrolls fake values (IBAN,
+email, phone, card, GitHub token, codice fiscale, IP) between ordinary
+lines, and checks every mirrored frame against the window's own layout at
+capture time.
+
+| Run (laptop, Windows 11, 1 OCR pass) | Frames | Values on screen | Leaked | Not detected | Latency p50 / p95 |
+|---|---:|---:|---:|---:|---:|
+| 1100 × 640 window, 5 min | 3711 | 22 240 | 0 | 0 | 80 / 95 ms |
+| 1840 × 1000 window, 1 min | 466 | 3 949 | 0 | 0 | 124 / 136 ms |
+
+Latency is capture to published frame; the 5-minute run shared the CPU
+with an OCR batch. With the full OCR of files (several passes and the
+second engine) a frame takes about 3 s: too slow, so Live mode uses one
+pass.
+
+**Decision: go.**
+
+What the spike found and fixed on the way:
+
+- **Partly read card numbers.** Windows OCR sometimes skips most of a
+  digit run ("Card:" read, "4111 1111 1111 1111" not). The unread-area
+  check covered the skipped part but took the first group, right next to
+  "Card:", for the end of that word, so "4111" stayed visible in about 1
+  frame in 400. Live mode now grows each unread area to the read words
+  beside it and over the numbers next to it (`live::widen_unread`).
+- **Code fonts.** In Notepad (Consolas, dark theme) OCR read
+  "mario. rossi.fake@example. com" and "IT6ø XØ54 … ØØØØ": nothing was
+  detected. OCR text now reads a slashed zero as 0 in words with digits
+  and joins an address split after its dots. Files benefit too.
+- **Transient capture failures.** `PrintWindow` fails now and then; one
+  failure no longer blanks the mirror (the last redacted frame stays up,
+  which shows nothing new). Three in a row pause it.
+
+## Limits
+
+- Recall is that of one OCR pass: values OCR misreads are not found, as
+  in files, but there is no review step. The app says so before starting.
+- Large windows (over 4096 px a side) are not mirrored.
+- `examples/live_window.rs` captures one real window as Live mode does
+  and prints what was read and found: for checking an app by hand.

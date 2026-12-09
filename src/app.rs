@@ -6,6 +6,7 @@ use crate::widgets::{self, Kind, Severity};
 use marks::Row;
 
 mod history;
+mod live;
 mod lock;
 mod marks;
 mod shortcuts;
@@ -190,6 +191,9 @@ pub struct IvredApp {
     show_original: bool,
     /// The keyboard shortcuts dialog.
     show_shortcuts: bool,
+    /// Live mode: the window picker, and the running mirror.
+    live_picker: Option<live::Picker>,
+    live: Option<live::Live>,
     /// Scripted README demo (harness builds only).
     #[cfg(feature = "harness")]
     pub demo: Option<crate::demo::Demo>,
@@ -293,6 +297,8 @@ impl IvredApp {
             peek: false,
             show_original: false,
             show_shortcuts: false,
+            live_picker: None,
+            live: None,
             #[cfg(feature = "harness")]
             demo: None,
             #[cfg(feature = "harness")]
@@ -1178,6 +1184,7 @@ impl IvredApp {
     fn dialog_open(&self) -> bool {
         self.show_settings
             || self.show_shortcuts
+            || self.live_picker.is_some()
             || self.my_info_draft.is_some()
             || self.confirm_output.is_some()
             || self.blocked.is_some()
@@ -1332,6 +1339,22 @@ impl IvredApp {
                 .on_hover_text("Paste text or an image from the clipboard (Ctrl+V)");
             if paste.clicked() {
                 self.paste(&ctx);
+            }
+            let live_on = self.live.is_some();
+            let live = widgets::tool_button(
+                ui,
+                icon::LIVE,
+                "Live",
+                if live_on { Kind::Accent } else { Kind::Standard },
+                compact,
+            )
+            .on_hover_text(if live_on {
+                "Stop Live mode"
+            } else {
+                "Live mode: a copy of another window with what IVRed finds blacked out, to share in a call"
+            });
+            if live.clicked() {
+                if live_on { self.stop_live() } else { self.open_live_picker() }
             }
             ui.separator();
             ui.add_enabled_ui(self.texture.is_some() || self.doc.as_ref().is_some_and(|d| d.text().is_some()), |ui| {
@@ -2650,6 +2673,8 @@ impl eframe::App for IvredApp {
         self.password_dialog(&ctx);
         self.unlock_dialog(&ctx);
         self.shortcuts_dialog(&ctx);
+        self.live_picker_dialog(&ctx);
+        self.live_window(&ctx);
         self.confirm_dialog(&ctx);
         self.blocked_dialog(&ctx);
         self.drop_overlay(&ctx);

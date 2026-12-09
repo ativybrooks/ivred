@@ -120,6 +120,16 @@ pub fn set_window_icon(owner: WindowId) {
     imp::set_window_icon(owner)
 }
 
+/// Live mode: visible windows of other apps, with their titles.
+pub fn list_windows() -> Vec<(WindowId, String)> {
+    imp::list_windows()
+}
+
+/// Live mode: a window's current pixels, or None if it can't be captured.
+pub fn capture_window(id: WindowId) -> Option<crate::raster::Rgba> {
+    imp::capture_window(id)
+}
+
 /// Turns capture protection on or off for the app window.
 pub fn set_capture_protection(owner: WindowId, on: bool) -> CaptureProtection {
     imp::set_capture_protection(owner, on)

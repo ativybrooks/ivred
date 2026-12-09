@@ -1,0 +1,342 @@
+//! Live mode spike (v3): can IVRed mirror a window with its sensitive values
+//! blacked out, fast enough to use, without ever showing one?
+//!
+//! It runs the code Live mode ships (`platform::capture_window`,
+//! `live::redact_frame`). A test window scrolls fake lines (IBANs, emails, phones, keys mixed with
+//! ordinary text). The spike captures it, runs OCR and detection, blacks out
+//! every detected value (and every area OCR could not read), and only then
+//! hands the frame to the mirror: a frame is never shown with boxes from
+//! another frame (fail closed). For each mirrored frame it checks, against
+//! the test window's own layout at capture time:
+//!   leaked  = a value detected in that frame but not covered in the mirror
+//!             (must be 0: this is what fail-closed guarantees)
+//!   missed  = a secret fully visible but not detected (recall, as in files)
+//! and reports latency (capture to mirror) and throughput.
+//!
+//!   cargo run --release --example live_spike -- [seconds] [one|full]
+
+#[cfg(windows)]
+fn main() {
+    spike::run();
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("Windows only");
+}
+
+#[cfg(windows)]
+mod spike {
+    use ivred::detect::Registry;
+    use ivred::ocr::Passes;
+    use ivred::raster::{PixelRect, Rgba};
+    use std::sync::atomic::{AtomicI32, AtomicIsize, Ordering};
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::w;
+
+    const W: i32 = 1100;
+    const H: i32 = 640;
+    const LINE: i32 = 30;
+    const FONT_PX: i32 = 20;
+    /// Pixels scrolled per tick, ticks per second: a slow chat scroll.
+    const STEP: i32 = 6;
+    const TICK_MS: u32 = 100;
+
+    static OFFSET: AtomicI32 = AtomicI32::new(0);
+    /// The scroll offset of the frame last drawn.
+    static PAINTED: AtomicI32 = AtomicI32::new(-1);
+    static SOURCE: AtomicIsize = AtomicIsize::new(0);
+
+    /// The test window's lines: (text, secret part as a byte range of it).
+    fn lines() -> Vec<(String, Option<std::ops::Range<usize>>)> {
+        let fake = [
+            ("IBAN: ", "IT60 X054 2811 1010 0000 0123 456"),
+            ("Mail: ", "mario.rossi.fake@example.com"),
+            ("Tel: ", "+39 333 123 4567"),
+            ("Card: ", "4111 1111 1111 1111"),
+            ("token: ", "ghp_a1B2a1B2a1B2a1B2a1B2a1B2a1B2a1B2a1B2"),
+            ("CF: ", "RSSMRA85T10A562S"),
+            ("Server: ", "192.168.10.20"),
+        ];
+        let filler = [
+            "Ciao, ti mando i dati per il bonifico di domani.",
+            "Ok, grazie. Ci sentiamo dopo la riunione.",
+            "Il documento e' nella cartella condivisa.",
+            "Ricordati di aggiornare il foglio delle spese.",
+        ];
+        (0..60)
+            .map(|i| {
+                if i % 3 == 2 {
+                    let (label, value) = fake[(i / 3) % fake.len()];
+                    (format!("{label}{value}"), Some(label.len()..label.len() + value.len()))
+                } else {
+                    (filler[i % filler.len()].to_string(), None)
+                }
+            })
+            .collect()
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        unsafe {
+            match msg {
+                WM_TIMER => {
+                    OFFSET.fetch_add(STEP, Ordering::SeqCst);
+                    let _ = InvalidateRect(Some(hwnd), None, true);
+                    LRESULT(0)
+                }
+                WM_PAINT => {
+                    let mut ps = PAINTSTRUCT::default();
+                    let screen = BeginPaint(hwnd, &mut ps);
+                    // Drawn off screen, then copied in one go: a capture never
+                    // sees a half-drawn frame.
+                    let dc = CreateCompatibleDC(Some(screen));
+                    let bmp = CreateCompatibleBitmap(screen, W, H);
+                    let old_bmp = SelectObject(dc, bmp.into());
+                    let all_rect = windows::Win32::Foundation::RECT { left: 0, top: 0, right: W, bottom: H };
+                    FillRect(dc, &all_rect, GetSysColorBrush(COLOR_WINDOW));
+                    let font = CreateFontW(
+                        FONT_PX,
+                        0,
+                        0,
+                        0,
+                        400,
+                        0,
+                        0,
+                        0,
+                        DEFAULT_CHARSET,
+                        OUT_DEFAULT_PRECIS,
+                        CLIP_DEFAULT_PRECIS,
+                        CLEARTYPE_QUALITY,
+                        0,
+                        w!("Segoe UI"),
+                    );
+                    let old = SelectObject(dc, font.into());
+                    // Dark blue, not black: in the mirror, black means blacked out.
+                    SetTextColor(dc, windows::Win32::Foundation::COLORREF(0x0078_3C14));
+                    let off = OFFSET.load(Ordering::SeqCst);
+                    let all = lines();
+                    let total = all.len() as i32 * LINE;
+                    for (i, (text, _)) in all.iter().enumerate() {
+                        let y = (i as i32 * LINE - off).rem_euclid(total) - LINE;
+                        if (-LINE..H).contains(&y) {
+                            let t = wide(text);
+                            let _ = TextOutW(dc, 20, y, &t);
+                        }
+                    }
+                    SelectObject(dc, old);
+                    let _ = DeleteObject(font.into());
+                    let _ = BitBlt(screen, 0, 0, W, H, Some(dc), 0, 0, SRCCOPY);
+                    SelectObject(dc, old_bmp);
+                    let _ = DeleteObject(bmp.into());
+                    let _ = DeleteDC(dc);
+                    PAINTED.store(off, Ordering::SeqCst);
+                    let _ = EndPaint(hwnd, &ps);
+                    LRESULT(0)
+                }
+                WM_ERASEBKGND => LRESULT(1),
+                WM_DESTROY => {
+                    PostQuitMessage(0);
+                    LRESULT(0)
+                }
+                _ => DefWindowProcW(hwnd, msg, wp, lp),
+            }
+        }
+    }
+
+    fn source_window() {
+        unsafe {
+            let inst = GetModuleHandleW(None).expect("module");
+            let class = w!("IvredLiveSpikeSource");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(proc),
+                hInstance: inst.into(),
+                lpszClassName: class,
+                hbrBackground: GetSysColorBrush(COLOR_WINDOW),
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                ..Default::default()
+            };
+            RegisterClassW(&wc);
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class,
+                w!("Live spike: source (fake data)"),
+                WS_POPUP | WS_VISIBLE,
+                40,
+                40,
+                W,
+                H,
+                None,
+                None,
+                Some(inst.into()),
+                None,
+            )
+            .expect("window");
+            SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE).ok();
+            SetTimer(Some(hwnd), 1, TICK_MS, None);
+            SOURCE.store(hwnd.0 as isize, Ordering::SeqCst);
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    /// Where each secret sits in the source at scroll offset `off`, if
+    /// wholly visible: x from the font's advance, y from the line.
+    fn secret_rects(off: i32) -> Vec<(String, PixelRect)> {
+        let all = lines();
+        let total = all.len() as i32 * LINE;
+        unsafe {
+            let dc = GetDC(None);
+            let font = CreateFontW(
+                FONT_PX,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                0,
+                w!("Segoe UI"),
+            );
+            let old = SelectObject(dc, font.into());
+            let width = |s: &str| {
+                let mut size = windows::Win32::Foundation::SIZE::default();
+                let _ = GetTextExtentPoint32W(dc, &wide(s), &mut size);
+                size.cx as f32
+            };
+            let out = all
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (text, secret))| {
+                    let r = secret.clone()?;
+                    let y = (i as i32 * LINE - off).rem_euclid(total) - LINE;
+                    if y < 0 || y + FONT_PX + 4 > H {
+                        return None;
+                    }
+                    let x = 20.0 + width(&text[..r.start]);
+                    Some((text[r.clone()].to_string(), PixelRect::new(x, y as f32, width(&text[r]), FONT_PX as f32)))
+                })
+                .collect();
+            SelectObject(dc, old);
+            let _ = DeleteObject(font.into());
+            ReleaseDC(None, dc);
+            out
+        }
+    }
+
+    /// Share of the text's ink (dark pixels of the source in `r`, a few
+    /// pixels around it) that the mirror still shows.
+    fn visible_ink(source: &Rgba, mirror: &Rgba, r: &PixelRect) -> f32 {
+        let (mut ink, mut shown) = (0u32, 0u32);
+        let ys = (r.y - 4.0).max(0.0) as u32..((r.bottom() + 6.0) as u32).min(source.height);
+        for y in ys {
+            for x in (r.x - 2.0).max(0.0) as u32..((r.right() + 2.0) as u32).min(source.width) {
+                let i = ((y * source.width + x) * 4) as usize;
+                if source.pixels[i..i + 3].iter().map(|&v| u32::from(v)).sum::<u32>() < 3 * 110 {
+                    ink += 1;
+                    shown += u32::from(mirror.pixels[i..i + 3] != [0, 0, 0]);
+                }
+            }
+        }
+        shown as f32 / ink.max(1) as f32
+    }
+
+    pub fn run() {
+        let secs: u64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(30);
+        let passes = match std::env::args().nth(2).as_deref() {
+            Some("full") => Passes::Full,
+            _ => Passes::One,
+        };
+        std::thread::spawn(source_window);
+        while SOURCE.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let hwnd = HWND(SOURCE.load(Ordering::SeqCst) as *mut _);
+        let registry = Registry::with_default_rules();
+
+        let (mut frames, mut torn, mut leaked, mut missed, mut seen, mut dumps, mut failed) = (0, 0, 0, 0, 0, 0, 0);
+        let mut latency = Vec::new();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(secs) {
+            let t0 = Instant::now();
+            let before = PAINTED.load(Ordering::SeqCst);
+            let Some(img) = ivred::platform::capture_window(hwnd.0 as ivred::platform::WindowId) else {
+                failed += 1; // the mirror pauses
+                frames += 1;
+                continue;
+            };
+            let after = PAINTED.load(Ordering::SeqCst);
+            let page = ivred::platform::ocr_with(&img, passes).expect("OCR language installed");
+            let f = ivred::live::redact_frame(&img, &page, &registry, &|_| true);
+            let (mirror, boxes) = (f.image, f.boxes);
+            // The mirror would show `mirror` now, and only now.
+            latency.push(t0.elapsed().as_secs_f64() * 1000.0);
+            frames += 1;
+            if before != after {
+                torn += 1; // scrolled while capturing: layout unknown
+                continue;
+            }
+            let mut bad = Vec::new();
+            for (value, r) in secret_rects(before) {
+                seen += 1;
+                let detected =
+                    boxes.iter().any(|b| b.x < r.right() && r.x < b.right() && b.y < r.bottom() && r.y < b.bottom());
+                // A detected value with more than a speck of its ink still shown.
+                if detected && visible_ink(&img, &mirror, &r) > 0.02 {
+                    leaked += 1;
+                    bad.push(format!("leaked {value}"));
+                } else if !detected {
+                    missed += 1;
+                    bad.push(format!("missed {value}"));
+                }
+            }
+            // LIVE_SPIKE_DUMP=dir: the first frames with a problem, as seen in the mirror.
+            if let Ok(dir) = std::env::var("LIVE_SPIKE_DUMP")
+                && !bad.is_empty()
+                && dumps < 4
+            {
+                dumps += 1;
+                println!("frame {frames}: {}", bad.join(", "));
+                println!("  unread {:?}", page.unread);
+                image::RgbaImage::from_raw(W as u32, H as u32, img.pixels.to_vec())
+                    .expect("size")
+                    .save(format!("{dir}/source{frames}.png"))
+                    .expect("saved");
+                for lines in std::iter::once(&page.lines).chain(&page.passes) {
+                    let text = ivred::ocr::OcrText::new(lines);
+                    for m in registry.scan(&text.text, ivred::detect::Source::Ocr, |_| true) {
+                        let line = text.text[..m.range.start].rsplit('\n').next().unwrap_or("");
+                        println!("  {} {:?} after {:?}", m.rule_id, &text.text[m.range.clone()], line);
+                    }
+                }
+                let path = format!("{dir}/frame{frames}.png");
+                image::RgbaImage::from_raw(W as u32, H as u32, mirror.pixels.to_vec())
+                    .expect("size")
+                    .save(path)
+                    .expect("saved");
+            }
+        }
+        latency.sort_by(f64::total_cmp);
+        let pct = |p: f64| latency[((latency.len() - 1) as f64 * p) as usize];
+        println!("passes: {passes:?}  frames: {frames} in {secs} s ({:.1} fps)", frames as f64 / secs as f64);
+        println!("latency ms: p50 {:.0}  p95 {:.0}  max {:.0}", pct(0.5), pct(0.95), pct(1.0));
+        println!("checked frames: {} (torn: {torn}, capture failed: {failed})", frames - torn - failed);
+        println!("secrets on screen: {seen}  leaked: {leaked}  missed (not detected): {missed}");
+    }
+}

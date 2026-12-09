@@ -507,6 +507,8 @@ pub mod size {
     pub const MY_INFO_LIST_HEIGHT: f32 = 360.0;
     pub const MY_INFO_LABEL_WIDTH: f32 = 130.0;
     pub const MY_INFO_VALUE_WIDTH: f32 = 290.0;
+    /// Live mode window picker.
+    pub const LIVE_WIDTH: f32 = 560.0;
     /// Text documents: monospace size at 100% zoom.
     pub const TEXT_DOC_FONT: f32 = 14.0;
 }
@@ -540,4 +542,5 @@ pub mod icon {
     pub const UNDO: char = '\u{E7A7}';
     pub const REDO: char = '\u{E7A6}';
     pub const KEYBOARD: char = '\u{E765}';
+    pub const LIVE: char = '\u{E714}';
 }

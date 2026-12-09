@@ -40,6 +40,14 @@ pub fn copy_image(_owner: WindowId, _png: &[u8], _w: u32, _h: u32, _rgba: &[u8])
 
 pub fn set_window_icon(_owner: WindowId) {}
 
+pub fn list_windows() -> Vec<(WindowId, String)> {
+    Vec::new()
+}
+
+pub fn capture_window(_id: WindowId) -> Option<crate::raster::Rgba> {
+    None
+}
+
 pub fn set_capture_protection(_owner: WindowId, _on: bool) -> super::CaptureProtection {
     super::CaptureProtection::Unavailable
 }
