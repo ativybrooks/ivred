@@ -57,7 +57,7 @@ impl Rule for Iban {
     fn label(&self) -> &'static str {
         "IBAN"
     }
-    fn find(&self, text: &str, _source: Source) -> Vec<Finding> {
+    fn find(&self, text: &str, source: Source) -> Vec<Finding> {
         let mut out = Vec::new();
         let mut skip_until = 0;
         for m in START.find_iter(text) {
@@ -100,8 +100,72 @@ impl Rule for Iban {
             out.push(Finding::new(m.start()..end, conf));
             skip_until = end;
         }
+        if source == Source::Ocr {
+            out.extend(ocr_misread(text, &out));
+        }
         out
     }
+}
+
+// An IBAN-shaped run as OCR may misread it: 4 characters, then groups.
+lazy_regex!(OCR_SHAPE, r"\b[A-Za-z0-9]{4}(?:[ \-]?[A-Za-z0-9]{4}){2,7}(?:[ \-]?[A-Za-z0-9]{1,4})?\b");
+lazy_regex!(OCR_LABEL, r"(?i)\b(?:iban|conto|c/c|account|bank)\b[^\n\w]{0,4}$");
+
+/// Letters OCR reads for a letter / for a digit.
+fn as_letters(c: char) -> &'static [char] {
+    match c.to_ascii_uppercase() {
+        '0' | 'O' | 'D' | 'Q' => &['O', 'D'],
+        '1' | 'I' | 'L' => &['I', 'L'],
+        '5' | 'S' => &['S'],
+        '8' | 'B' => &['B'],
+        '2' | 'Z' => &['Z'],
+        '6' | 'G' => &['G'],
+        _ => &[],
+    }
+}
+
+fn as_digit(c: char) -> Option<char> {
+    match c.to_ascii_uppercase() {
+        d @ '0'..='9' => Some(d),
+        'O' | 'D' | 'Q' => Some('0'),
+        'I' | 'L' => Some('1'),
+        'S' => Some('5'),
+        'B' => Some('8'),
+        'Z' => Some('2'),
+        _ => None,
+    }
+}
+
+/// OCR text only: IBANs whose country or check digits were misread
+/// ("ITIO M521 ...", "OE03 6109 ..."), not found above. Shown, unticked,
+/// when an IBAN/account label is right before them, or when look-alike
+/// fixes give a known country, two check digits and about its length.
+fn ocr_misread(text: &str, found: &[Finding]) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for m in OCR_SHAPE.find_iter(text) {
+        if found.iter().any(|f| f.range.start < m.end() && m.start() < f.range.end) {
+            continue;
+        }
+        let compact: Vec<char> = m.as_str().chars().filter(char::is_ascii_alphanumeric).collect();
+        let digits = compact[4..].iter().filter(|c| c.is_ascii_digit()).count();
+        // Mostly digits after the first four, as in most IBANs.
+        if digits * 10 < (compact.len() - 4) * 6 {
+            continue;
+        }
+        let labelled = OCR_LABEL.is_match(crate::detect::util::text_before(text, m.start(), 0));
+        let country = as_letters(compact[0]).iter().any(|&a| {
+            as_letters(compact[1])
+                .iter()
+                .chain(std::iter::once(&compact[1].to_ascii_uppercase()))
+                .any(|&b| iban_len(&format!("{a}{b}")).is_some_and(|len| compact.len().abs_diff(len) <= 2))
+        }) || iban_len(&compact[..2].iter().collect::<String>().to_uppercase())
+            .is_some_and(|len| compact.len().abs_diff(len) <= 2);
+        let check_digits = as_digit(compact[2]).is_some() && as_digit(compact[3]).is_some();
+        if labelled || (country && check_digits) {
+            out.push(Finding::new(m.range(), Confidence::Low).kind("Misread by OCR"));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -129,6 +193,26 @@ mod tests {
     fn finds_spaced_and_dashed() {
         let t = "IBAN: IT60 X054 2811 1010 0000 0123 456, also DE89-3704-0044-0532-0130-00 ok";
         assert_eq!(strs(&Iban, t), ["IT60 X054 2811 1010 0000 0123 456", "DE89-3704-0044-0532-0130-00"]);
+    }
+
+    #[test]
+    fn ocr_misreads_are_shown_unticked() {
+        // Made-up IBANs as Windows OCR misread them in the synthetic set.
+        for t in [
+            "Conto: ITIO M521 5681 8209 6790 4227 113",
+            "IBAN: ITIe-s5e4-1027-6747-8366-7428-604",
+            "OE03 6109 0202 4418 9190 19",
+        ] {
+            let h = hits(&Iban, t, Source::Ocr);
+            assert_eq!(h.len(), 1, "{t}: {h:?}");
+            assert_eq!(h[0].1, Confidence::Low, "{t}");
+            // Text files are read exactly: no guessing there.
+            assert!(strs(&Iban, t).is_empty(), "{t}");
+        }
+        // Digit runs without an IBAN shape or label are not IBANs.
+        for t in ["Totale 4111 2222 3333 4444 5555", "1234 5678 9012 3456", "GST ID NO: 001234567890 REF 1234 5678"] {
+            assert!(hits(&Iban, t, Source::Ocr).is_empty(), "{t}");
+        }
     }
 
     #[test]
