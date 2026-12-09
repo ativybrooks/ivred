@@ -64,6 +64,26 @@ pub fn floor_boundary(text: &str, mut pos: usize) -> usize {
     pos
 }
 
+/// The text before `pos`: the start of its line plus up to `lines` whole
+/// lines above it. Labels ("TEL:", "CARD NO") sit there on receipts and
+/// forms, often on the line above the value.
+pub fn text_before(text: &str, pos: usize, lines: usize) -> &str {
+    let mut start = pos;
+    for _ in 0..=lines {
+        match text[..start].rfind('\n') {
+            Some(nl) if start > 0 => start = nl,
+            _ => return &text[..pos],
+        }
+    }
+    &text[start + 1..pos]
+}
+
+/// The rest of the line after `pos`.
+pub fn line_after(text: &str, pos: usize) -> &str {
+    let rest = &text[pos..];
+    &rest[..rest.find('\n').unwrap_or(rest.len())]
+}
+
 /// Strips trailing punctuation that is usually sentence punctuation, not
 /// part of the match (URLs and the like). Closing brackets are only removed
 /// when unbalanced.
@@ -93,6 +113,18 @@ mod tests {
     fn luhn_known() {
         assert!(luhn(&digits("4111111111111111")));
         assert!(!luhn(&digits("4111111111111112")));
+    }
+
+    #[test]
+    fn text_around() {
+        let t = "a\nCARD NO\nx 4111\ny";
+        let pos = t.find("4111").unwrap();
+        assert_eq!(text_before(t, pos, 0), "x ");
+        assert_eq!(text_before(t, pos, 1), "CARD NO\nx ");
+        assert_eq!(text_before(t, pos, 5), "a\nCARD NO\nx ");
+        assert_eq!(text_before("ab", 1, 0), "a");
+        assert_eq!(line_after(t, pos), "4111");
+        assert_eq!(line_after(t, t.len()), "");
     }
 
     #[test]
