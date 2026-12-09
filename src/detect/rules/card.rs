@@ -22,10 +22,11 @@ lazy_regex!(
 );
 // A bare "Card:" / "Carta" right before the value.
 lazy_regex!(LABEL_HERE, r"(?i)\b(?:card|carta|cc)\b[^\d\n]{0,12}$");
-// Labels on the value's line that make it some other number.
+// Labels on the value's line that make it some other number, or a time
+// right before it (OCR joins "12:53" and a receipt number).
 lazy_regex!(
     NOT_CARD,
-    r"(?i)\b(?:inv(?:oice)?|receipt|rcpt|ref|reference|order|gst|reg|bill|doc(?:ument)?|ticket|trans(?:action)?|serial|survey|tracking|awb|fattura|ordine|scontrino)\b"
+    r"(?i)\b(?:inv(?:oice)?|receipt|rcpt|ref|reference|order|gst|reg|bill|doc(?:ument)?|ticket|trans(?:action)?|serial|survey|tracking|awb|fattura|ordine|scontrino|tel|fax|phone|telefono)\b|\d:\d{0,2}\s?$"
 );
 lazy_regex!(PRICE_AFTER, r"^\s*(?:[x@*]\s*)?\d+[.,]\d{2}\b");
 lazy_regex!(QTY_BEFORE, r"(?i)\b\d+\s*[x@*]\s*$");
@@ -175,6 +176,11 @@ mod tests {
         assert!(conf("INVOICE NO: 2018000000000000000").is_empty());
         assert!(conf("INV-NO.4111111111111111").is_empty());
         assert!(conf("REF NO: 4111 1111 1111 1111").is_empty());
+        // OCR joins phone lines and date/time + receipt number lines.
+        assert!(conf("TEL: 03- 5512 3228 / FAX:03- 5512 3213").is_empty());
+        assert!(conf("20/04/2024 20:48 4009 001 0010411").is_empty());
+        // A card label still wins.
+        assert_eq!(conf("12:53 VISA 4111 1111 1111 1111")[0].1, Confidence::High);
     }
 
     #[test]

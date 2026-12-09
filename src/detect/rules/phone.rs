@@ -27,7 +27,9 @@ lazy_regex!(
 );
 // Glued to another number before it ("1008 001 0010325") or a registration
 // letter after it ("002043319-W").
-lazy_regex!(NUMBER_BEFORE, r"\d[ \-/.]?$");
+lazy_regex!(NUMBER_BEFORE, r"\d[ \-/.:]?$");
+// An amount inside a "number": OCR joined an item code and its prices.
+lazy_regex!(PRICE, r"\d[.,]\d{2}\b");
 // A date inside the number: a time stamp ("001-2018/02/22 13:34").
 lazy_regex!(DATE, r"\d{4}[/.\-]\d{1,2}[/.\-]\d{1,2}|\d{1,2}[/.\-]\d{1,2}[/.\-]\d{4}");
 lazy_regex!(LETTER_AFTER, r"^\s?-\s?[A-Z]\b|^[#A-Za-z]");
@@ -111,7 +113,15 @@ impl Rule for PhoneNumbers {
             if let Some(r) = fit_digits(text, m.range(), 8, 15) {
                 let digits_after = text[r.end..].starts_with(|c: char| c.is_ascii_digit());
                 if !digits_after && standalone(text, &r, not_part) && keep(text, &r) {
-                    out.push(Finding::new(r, Confidence::High).kind("International"));
+                    // "00" instead of "+" without a phone label: on receipts these
+                    // are item and tax numbers (whose labels OCR garbles), so shown
+                    // only, and not at all when prices were read into them.
+                    let conf = match (text[r.clone()].starts_with("00"), label(text, r.start)) {
+                        (true, Label::None) if PRICE.is_match(&text[r.clone()]) => continue,
+                        (true, Label::None) => Confidence::Low,
+                        _ => Confidence::High,
+                    };
+                    out.push(Finding::new(r, conf).kind("International"));
                 }
             }
         }
@@ -128,7 +138,11 @@ impl Rule for PhoneNumbers {
                     // likely a document or item number: shown, not ticked.
                     // A bare 10-digit Italian mobile (31x-39x) stays ticked.
                     let mobile = n == 10 && kind == "Italian mobile" && !text[r.start..].starts_with("30");
-                    let bare = (n == r.len() || n <= 8) && !mobile && label(text, r.start) == Label::None;
+                    // 9-digit mobiles are old and rare; unlabelled, they are prices
+                    // or codes OCR ran together ("3.20 3.00 3.20").
+                    let short_mobile = kind == "Italian mobile" && n < 10;
+                    let bare =
+                        (n == r.len() || n <= 8 || short_mobile) && !mobile && label(text, r.start) == Label::None;
                     let conf = if bare { Confidence::Low } else { Confidence::High };
                     out.push(Finding::new(r, conf).kind(kind));
                 }
@@ -239,6 +253,23 @@ mod tests {
         }
         assert!(conf("001-2018/02/22 13:34:27").is_empty());
         assert!(conf("SP-NULL-18/06/04-1016956").is_empty());
+    }
+
+    /// Shapes OCR makes of receipt lines (made-up numbers).
+    #[test]
+    fn ocr_joined_receipt_lines() {
+        let conf = |t: &str| crate::detect::rules::test_util::hits(&PhoneNumbers, t, Source::Ocr);
+        // Item code read together with its prices.
+        assert!(conf("004321 1.00 19.00 19").is_empty());
+        // "00" without a phone label (a tax number whose label OCR garbled).
+        assert_eq!(conf("CST 0. 0012 3456 7890")[0].1, Confidence::Low);
+        // But "00" after a phone label, or "+", is a phone.
+        assert_eq!(conf("Tel: 0039 06 1234 5678")[0].1, Confidence::High);
+        assert_eq!(conf("+39 06 1234 5678")[0].1, Confidence::High);
+        // A time glued to the number.
+        assert!(conf("10/01/2024 20:01 1010 008").is_empty());
+        // Prices run together into a 9-digit "mobile".
+        assert_eq!(conf("320 300 320")[0].1, Confidence::Low);
     }
 
     #[test]
