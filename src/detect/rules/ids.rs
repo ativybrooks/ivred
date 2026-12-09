@@ -4,7 +4,7 @@
 //! (National Insurance number).
 
 use super::lazy_regex;
-use crate::detect::util::{digits, label_before, luhn};
+use crate::detect::util::{char_after, char_before, digits, label_before, luhn};
 use crate::detect::{Confidence, Finding, Rule, Source};
 use std::ops::Range;
 
@@ -210,8 +210,11 @@ impl Rule for IdNumbers {
             }
         }
         for c in NINO.captures_iter(text) {
-            if !["BG", "GB", "NK", "KN", "TN", "NT", "ZZ"].contains(&&c[1]) {
-                push(c.get(0).expect("match").range(), Confidence::High, "NI number");
+            let r = c.get(0).expect("match").range();
+            // A hyphen joins it to a longer code (company numbers like 1234567-V).
+            let joined = char_after(text, r.end) == Some('-') || char_before(text, r.start) == Some('-');
+            if !joined && !["BG", "GB", "NK", "KN", "TN", "NT", "ZZ"].contains(&&c[1]) {
+                push(r, Confidence::High, "NI number");
             }
         }
         for (re, label, kind) in [(&CIE, &CIE_LABEL, "CIE"), (&PATENTE, &PATENTE_LABEL, "Driving licence")] {
@@ -306,7 +309,7 @@ mod tests {
     fn uk_ni_number() {
         assert_eq!(conf(&IdNumbers, "NI number: JT 12 34 56 C")[0].0, "JT 12 34 56 C");
         assert_eq!(conf(&IdNumbers, "AB123456D").len(), 1);
-        for t in ["GB123456A", "QQ123456E", "DA123456A"] {
+        for t in ["GB123456A", "QQ123456E", "DA123456A", "AB123456B-v"] {
             assert!(conf(&IdNumbers, t).is_empty(), "{t}");
         }
     }
