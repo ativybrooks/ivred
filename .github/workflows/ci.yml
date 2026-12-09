@@ -9,6 +9,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The second OCR engine must be built in (build.rs fails without it).
+  IVRED_REQUIRE_OCR_MODELS: 1
 
 jobs:
   check:
@@ -22,6 +24,9 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Fetch PaddleOCR models (pinned, SHA-256 checked)
+        shell: pwsh
+        run: ./tools/fetch_ocr_models.ps1
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy

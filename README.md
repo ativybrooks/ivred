@@ -295,8 +295,9 @@ the 215 synthetic test documents without My info in them.
   unticked: a number with one wrong digit still exposes most of the real one.
 - **OCR in up to four passes.** Images are read with Windows OCR as-is,
   upscaled when the text is small, as a high-contrast copy and as a sharpened
-  copy. Results are merged, and rotated text is mapped back to the right
-  place. OCR-specific fixes rejoin tokens split by spaces and correct common
+  copy, then once more by a second, built-in engine (PaddleOCR, which reads
+  lines Windows OCR skips, such as runs of `1111`). Results are merged, and
+  rotated text is mapped back to the right place. OCR-specific fixes rejoin tokens split by spaces and correct common
   lookalikes (`0`/`O`, `1`/`I`) before the checks run.
 - **Every copy of a value.** Once detection is done, every other copy of
   each ticked value is searched for in the whole document (all pages,
@@ -413,7 +414,9 @@ others; treat these numbers as a regression baseline, not a guarantee.
 <br>
 
 - **OCR can miss text.** Windows OCR sometimes skips a whole line (for example
-  runs of `1111` in a card number) or misreads characters. IVRed flags areas
+  runs of `1111` in a card number) or misreads characters. The second engine
+  reads most of these lines (168 of 173 in a test set where Windows OCR read
+  113), but not all. IVRed flags areas
   that look like text but that no OCR pass could read; these **unread
   areas** are outlined in purple, listed in the Marks list, and Export/Copy ask
   before leaving them visible. **Always look at the image before sharing
@@ -555,7 +558,11 @@ pinned PDFium build into `vendor/pdfium` and checks the archive's SHA-256;
 every build then checks the DLL's SHA-256 against the pin in
 `src/pdfium_pin.rs` (a mismatch fails the build) and copies it next to the
 exe in `target/release` or `target/debug`. To build without downloading,
-set `IVRED_NO_PDFIUM_FETCH=1`: everything but PDFs works. You can also pass
+set `IVRED_NO_PDFIUM_FETCH=1`: everything but PDFs works. In the same way,
+`toolsetch_ocr_models.ps1` fetches the pinned PaddleOCR models (the second
+OCR engine) into `vendor/paddleocr`; `build.rs` checks their SHA-256 and
+embeds them in the exe. `IVRED_NO_OCR_MODELS_FETCH=1` builds without them
+(Windows OCR only). You can also pass
 a file: `ivred.exe path\to\screenshot.png`.
 
 OCR uses the languages of your Windows profile. If none has OCR installed,

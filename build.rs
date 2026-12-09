@@ -10,6 +10,8 @@
 //!   pin in src/pdfium_pin.rs before copying, and a mismatch fails the build.
 //!   The app checks it again before every load. Set IVRED_NO_PDFIUM_FETCH=1
 //!   to never download (the build then works without PDF support).
+//! - Embeds the pinned PaddleOCR models (second OCR engine) when present;
+//!   see `ocr_models`.
 
 use sha2::{Digest, Sha256};
 use std::{
@@ -30,6 +32,7 @@ const RT_GROUP_ICON: u16 = 14;
 fn main() {
     println!("cargo:rerun-if-changed={ICON}");
     println!("cargo:rerun-if-changed=build.rs");
+    ocr_models();
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -98,6 +101,52 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Copies the hash-checked vendor/pdfium/bin/pdfium.dll into the profile
 /// directory (target/release, target/debug), fetching it first if missing.
+/// PaddleOCR models (second OCR engine, see src/paddle.rs), fetched by
+/// tools/fetch_ocr_models.ps1. Same SHA-256 pins as there.
+const OCR_MODELS: [(&str, &str); 2] = [
+    ("ch_PP-OCRv4_det_infer.onnx", "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9"),
+    ("ch_PP-OCRv4_rec_infer.onnx", "48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b"),
+];
+
+/// Embeds the pinned PaddleOCR models (cfg `ivred_ocr_models`) when they
+/// are present and match their SHA-256; fetches them once if missing.
+/// Without them the app runs Windows OCR only. IVRED_NO_OCR_MODELS_FETCH=1
+/// never downloads; IVRED_REQUIRE_OCR_MODELS=1 (release builds) fails the
+/// build instead of building without them.
+fn ocr_models() {
+    println!("cargo::rustc-check-cfg=cfg(ivred_ocr_models)");
+    println!("cargo:rerun-if-changed=tools/fetch_ocr_models.ps1");
+    println!("cargo:rerun-if-env-changed=IVRED_NO_OCR_MODELS_FETCH");
+    println!("cargo:rerun-if-env-changed=IVRED_REQUIRE_OCR_MODELS");
+    let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let dir = root.join("vendor").join("paddleocr");
+    let required = env::var_os("IVRED_REQUIRE_OCR_MODELS").is_some();
+    let missing = || OCR_MODELS.iter().any(|(name, _)| !dir.join(name).exists());
+    for (name, _) in OCR_MODELS {
+        println!("cargo:rerun-if-changed={}", dir.join(name).display());
+    }
+    if missing() && env::var_os("IVRED_NO_OCR_MODELS_FETCH").is_none() {
+        let _ = Command::new("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(root.join("tools").join("fetch_ocr_models.ps1"))
+            .status();
+    }
+    if missing() {
+        assert!(!required, "PaddleOCR models missing: run tools/fetch_ocr_models.ps1");
+        println!("cargo:warning=PaddleOCR models not found: this build uses Windows OCR only");
+        return;
+    }
+    for (name, pin) in OCR_MODELS {
+        let actual = sha256_hex(&fs::read(dir.join(name)).expect("read OCR model"));
+        assert!(
+            actual == pin,
+            "vendor/paddleocr/{name} is not the pinned model:\n  expected SHA-256 {pin}\n  got             {actual}\n\
+             Delete vendor/paddleocr and build again to fetch it."
+        );
+    }
+    println!("cargo:rustc-cfg=ivred_ocr_models");
+}
+
 fn pdfium_next_to_exe() {
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let vendored = root.join("vendor").join("pdfium").join("bin").join(pin::PDFIUM_DLL);

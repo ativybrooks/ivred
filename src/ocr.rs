@@ -125,6 +125,18 @@ pub fn recognize_robust(rec: &dyn Recognizer, img: &Rgba) -> Result<OcrPage, Ocr
         }
     }
 
+    // Second engine: Windows OCR drops some lines entirely (runs of one
+    // digit) and misreads others. PaddleOCR's reading is a pass of its own
+    // (detection runs on it too) and fills the gaps in the merged text.
+    let second = {
+        let _lease = MemoryLease::take(crate::paddle::memory_needed(img));
+        crate::paddle::read_page(img)
+    };
+    if !second.is_empty() {
+        passes.push(second.clone());
+        merge_lines(&mut merged, second);
+    }
+
     merged.sort_by(|a, b| line_box(a).y.total_cmp(&line_box(b).y));
     let read: Vec<PixelRect> = merged.iter().flatten().map(|w| w.rect).collect();
     let unread = unread_regions(img, &read);

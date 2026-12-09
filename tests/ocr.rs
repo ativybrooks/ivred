@@ -70,13 +70,13 @@ fn skipped_4111_line_is_flagged_as_unread() {
     assert!(caught, "card line neither detected nor flagged: {:?}", describe(&doc));
 }
 
-/// Known limitation, kept so an engine or preprocessing change that fixes
-/// it is noticed: run with `cargo test -- --ignored`.
+/// Windows OCR alone doesn't read runs of 1111; the second engine
+/// (PaddleOCR, built in when the models are present) does.
 #[test]
-#[ignore = "known limitation: Windows OCR does not read runs of 1111"]
-fn known_limitation_4111_card_is_read() {
+fn card_4111_is_read_by_the_second_engine() {
+    assert!(ivred::paddle::available(), "PaddleOCR models not built in: run tools/fetch_ocr_models.ps1");
     let Some(doc) = scan("ocr_card_4111.png") else { return };
-    find(&doc, "card");
+    assert!(find(&doc, "card").checked);
 }
 
 #[test]

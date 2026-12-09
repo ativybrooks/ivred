@@ -24,6 +24,10 @@ regex = "1"
 # Double SHA-256 for Bitcoin Base58Check address validation.
 sha2 = "0.11"
 zeroize = "1"
+# Second OCR engine (src/paddle.rs): a pure-Rust model runtime, ONNX loading
+# only. Runs the embedded PaddleOCR models; no networking, no native code.
+rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+rten-tensor = "0.28"
 pdf-writer = "0.15"
 miniz_oxide = "0.8"
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
