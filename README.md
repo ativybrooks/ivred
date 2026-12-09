@@ -214,9 +214,14 @@ this repository's release workflow built.
 |---|---|
 | Email addresses | |
 | Phone numbers | Italian mobile/landline and international (+XX) formats, with spaces or dashes; any format after a phone label (TEL, FAX, H/P). Numbers after another label (GST, INVOICE, REG) are skipped; bare unlabelled digit runs are shown unticked |
-| IBAN | All SEPA countries, length and mod-97 check; groups with spaces or dashes |
+| IBAN | All SEPA countries, length and mod-97 check; groups with spaces or dashes. In images, an IBAN OCR garbled ("ITIO M521 …") is shown unticked after an IBAN label or when it still has an IBAN's shape and length |
+| BIC / SWIFT | After a BIC or SWIFT label; next to an IBAN without a label, shown unticked |
 | Credit card numbers | 13–19 digits, Luhn check, network prefix and length (Visa, Mastercard, Amex, Discover, JCB, Diners, UnionPay, Maestro, Mir). 13-digit numbers (product barcodes) and numbers without a known network need a card label; invoice, reference and phone lines are skipped; a price after the number unticks it |
 | Codice fiscale | Including omocodia and the check character |
+| Passport / ID card MRZ | The machine-readable lines of passports and ID cards (ICAO 9303), ticked when their check digits hold, shown otherwise |
+| ID numbers (EU) | Spanish DNI/NIE (check letter), French INSEE/NIR (key), UK National Insurance numbers, Tessera Sanitaria (Luhn); after their label: Italian CIE and driving licence, German Steuer-ID (check digit) |
+| Dates of birth | Only right after a label: "nato il", "data di nascita", "DOB", "date of birth", "Geburtsdatum" and similar |
+| Licence plates | Italian plates (`AB 123 CD`) after a "targa" or "plate" label |
 | Partita IVA | Check digit; high confidence with `IT` prefix or a nearby "P.IVA"/"VAT" label |
 | API keys & tokens | AWS, GitHub, GitLab, Anthropic, OpenAI, npm, PyPI, Hugging Face, Twilio, SendGrid, Azure (storage keys, client secrets), Shopify, Discord (incl. `mfa.`), Slack, Stripe secret keys, Google API keys, Telegram bot tokens, JWT, PEM private keys |
 | Passwords | Only the value after `password:`, `pwd=`, `"db_password": "…"` and similar, and the password in `scheme://user:password@host` (database URLs, connection strings) |
@@ -228,7 +233,9 @@ this repository's release workflow built.
 | Random-looking strings | Tokens and keys with no known prefix: 20+ characters (16+ after a key, secret, token or password label) of mixed letters, digits and symbols that read as random. Always low confidence and unticked; in OCR text only after such a label. Identifiers, file paths, URLs, UUIDs, hashes next to sha/md5/commit, and embedded base64 images are skipped |
 
 Each rule can be switched off in Settings; the Marks panel then says
-which ones are off. The panel never shows a full
+which ones are off. If IVRed misses something, please
+[report it](https://github.com/ativybrooks/ivred/issues/new?template=missed-detection.yml)
+with a made-up example in the same format, never the real value. The panel never shows a full
 secret, only masked previews such as `IT60***456`.
 
 <a id="my-info"></a>**My info.** Add your own details (name, address,

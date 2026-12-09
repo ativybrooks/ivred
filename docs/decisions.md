@@ -34,3 +34,16 @@ smallest. One line each, with the reason.
 - **Seed phrases: glued tokens are split into list words.** OCR often drops spaces between words ("staffacid").
 - **BIP39 word list from trezor/python-mnemonic (MIT), hash-checked against bitcoin/bips.** Both copies are identical; the MIT text goes in the notices.
 - **New kinds are measured on a separate synthetic set (gen_synth.py --new, test-data/synth-new).** Adding them to the main set would reshuffle it and break comparison with earlier numbers.
+- **IBAN OCR fallback without a label needs 18+ characters.** On SROIE, invoice numbers after "No" read as Norwegian (15) or Belgian (16) IBANs; the garbled IBANs worth catching are long (IT, FR, DE).
+- **Codice fiscale needs at least 3 real digits.** With the second engine, FUNSD showed 16-letter words ("cyperalstripping") passing as fully omocodic codes, which don't occur in practice; 1 in 26 words passes the check character.
+- **Phone: an unlabelled number followed by more digit groups is not a phone.** It is the start of a longer number OCR split off its date.
+- **Phone keeps about 8 unticked marks per 100 receipts on the OCR run** (bare item-code digit runs, more of them read now by the second engine). Same reason as before: an unlabelled real number must stay visible. Logged in the manual test checklist.
+- **MRZ: ticked when two check digits hold, shown (unticked) for 2+ filler-heavy lines without them.** One right check digit is 1 in 10 by chance; two is 1 in 100 and MRZ shape is rare.
+- **MRZ runs are matched anywhere on a line, not only alone on it.** Pasted MRZs come after labels or in CSV cells; the filler and check digits keep ordinary capitals out.
+- **DNI/NIE, INSEE, NI numbers and Tessera Sanitaria are ticked on their check alone; CIE, Italian driving licence and Steuer-ID need a label.** The first have check letters/keys or distinctive shapes; the others are plain letter/digit patterns (or any 11 digits) that need context. No hits on SROIE or FUNSD.
+- **NI number prefixes follow HMRC's rules** (no D, F, I, Q, U, V first; no BG, GB, NK, KN, TN, NT, ZZ), so HMRC's own example "QQ" prefix is not matched.
+- **BIC: ticked after a BIC/SWIFT label on its line (or ending the line above), shown next to an IBAN, ignored elsewhere; the country must be real.** Eight capitals are often just a word ("DATABASE" is "BA" + "SE").
+- **Dates of birth and plates only right after their labels.** A date or a short code alone says nothing about a person.
+- **Labels may be JSON keys or CSV cells** ("date_of_birth_0", "bic_8", "Rossi;Date of birth;..."): '_' reads as a space.
+- **Plates: only the Italian format since 1994.** Older and foreign plates are too varied to tell from codes, even after a label.
+- **The new synthetic set always labels values.** Label-gated rules can't be measured on unlabelled values.

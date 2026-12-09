@@ -16,6 +16,8 @@ find phone ticked +39 347 555 0192
 find myinfo ticked 0039 347 555 0192
 find phone ticked 0039 347 555 0192
 find codice_fiscale ticked FRRGLI90D45A944F
+# Next to "Data di nascita" (rule added in v2.2).
+find birth_date ticked 05/04/1990
 # Someone else's email address: an email, not My info.
 find email ticked giulia.ferraresi@example.org
 
@@ -25,6 +27,6 @@ not myinfo giulia.ferraresi@example.org
 not myinfo giulia.ferraresi
 not any Bologna
 
-# 12 marks but 9 boxes: the email and both phone numbers are listed
+# 13 marks but 10 boxes: the email and both phone numbers are listed
 # under My info and under their own rule.
-band 9 0 0 0
+band 10 0 0 0

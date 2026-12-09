@@ -83,8 +83,8 @@ impl Group {
     pub fn of(rule_id: &str) -> Option<Group> {
         Some(match rule_id {
             "api_keys" | "password" | "combo_list" | "seed_phrase" | "entropy" => Group::Secrets,
-            "iban" | "card" | "crypto" | "partita_iva" => Group::Money,
-            "codice_fiscale" | "myinfo" => Group::Identity,
+            "iban" | "bic" | "card" | "crypto" | "partita_iva" => Group::Money,
+            "codice_fiscale" | "mrz" | "id_numbers" | "birth_date" | "plate" | "myinfo" => Group::Identity,
             "email" | "phone" | "url" | "ip" => Group::Contact,
             _ => return None,
         })
@@ -117,8 +117,13 @@ impl Registry {
             Box::new(combo::ComboList),
             Box::new(email::Emails),
             Box::new(iban::Iban),
+            Box::new(iban::Bic),
             Box::new(card::CreditCards),
             Box::new(italian::CodiceFiscale),
+            Box::new(ids::Mrz),
+            Box::new(ids::IdNumbers),
+            Box::new(personal::BirthDates),
+            Box::new(personal::Plates),
             Box::new(italian::PartitaIva),
             Box::new(crypto::CryptoWallets),
             Box::new(seed::SeedPhrases),

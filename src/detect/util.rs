@@ -78,6 +78,12 @@ pub fn text_before(text: &str, pos: usize, lines: usize) -> &str {
     &text[start + 1..pos]
 }
 
+/// Whether `label` matches in [`text_before`], reading '_' as a space so
+/// JSON keys and identifiers ("date_of_birth", "bic_8") count as labels.
+pub fn label_before(label: &regex::Regex, text: &str, pos: usize, lines: usize) -> bool {
+    label.is_match(&text_before(text, pos, lines).replace('_', " "))
+}
+
 /// The rest of the line after `pos`.
 pub fn line_after(text: &str, pos: usize) -> &str {
     let rest = &text[pos..];

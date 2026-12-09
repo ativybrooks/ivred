@@ -1,0 +1,70 @@
+name: Missed detection
+description: IVRed didn't find (or wrongly marked) something. Fake data only, please.
+title: "Missed: "
+labels: ["detection"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Never paste real personal data, real keys or a real document here**: issues are public.
+        Make up a value in the same format instead (change every digit and letter, keep the shape),
+        and check that IVRed still misses your made-up example before you send it.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of value?
+      options:
+        - Phone number
+        - IBAN / BIC
+        - Card number
+        - API key or token
+        - Password
+        - Seed phrase / crypto
+        - ID document (MRZ, ID card, licence, tax ID)
+        - Date of birth / licence plate
+        - Something else
+    validations:
+      required: true
+  - type: dropdown
+    id: what
+    attributes:
+      label: What went wrong?
+      options:
+        - It was not found at all
+        - It was found but not ticked
+        - Something that isn't sensitive was ticked
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: A fake example
+      description: >-
+        The made-up value with the text around it (the label before it, the line it is on).
+        For images, describe the layout or attach a screenshot you made with fake values.
+      placeholder: "Tel. +39 333 000 1234 (made up)"
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Where was it?
+      options:
+        - Text file
+        - PDF text
+        - Image or scanned page (OCR)
+        - Pasted text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: IVRed version
+      placeholder: "v2.2.0-rc1"
+  - type: checkboxes
+    id: fake
+    attributes:
+      label: Fake data
+      options:
+        - label: The example contains only made-up values, no real person's or company's data and no real keys.
+          required: true

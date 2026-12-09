@@ -161,11 +161,53 @@ fn ocr_misread(text: &str, found: &[Finding]) -> Vec<Finding> {
         }) || iban_len(&compact[..2].iter().collect::<String>().to_uppercase())
             .is_some_and(|len| compact.len().abs_diff(len) <= 2);
         let check_digits = as_digit(compact[2]).is_some() && as_digit(compact[3]).is_some();
-        if labelled || (country && check_digits) {
+        // Unlabelled, only IBAN lengths of 18 or more: shorter runs after
+        // "No" on receipts read as Norwegian (15) or Belgian (16) IBANs.
+        if labelled || (country && check_digits && compact.len() >= 18) {
             out.push(Finding::new(m.range(), Confidence::Low).kind("Misread by OCR"));
         }
     }
     out
+}
+
+// BIC / SWIFT code: bank (4 letters), country, location, optional branch.
+lazy_regex!(BIC_RE, r"\b[A-Z]{4}([A-Z]{2})[A-Z0-9]{2}(?:[A-Z0-9]{3})?\b");
+lazy_regex!(BIC_LABEL, r"(?i)\b(?:bic|swift)\b");
+// A label ending the line above (forms: label, then value below).
+lazy_regex!(BIC_LABEL_ABOVE, r"(?i)\b(?:bic|swift)(?:\s*code)?\W*\n[^\n]*$");
+
+pub struct Bic;
+
+impl Rule for Bic {
+    fn id(&self) -> &'static str {
+        "bic"
+    }
+    fn label(&self) -> &'static str {
+        "BIC / SWIFT codes"
+    }
+    /// After a BIC/SWIFT label: ticked. Unlabelled within two lines of an
+    /// IBAN: shown, unticked. Elsewhere 8 capitals are just a word.
+    fn find(&self, text: &str, source: Source) -> Vec<Finding> {
+        // Countries with an IBAN, and the largest without one.
+        const OTHER: [&str; 12] = ["US", "CA", "MX", "CN", "JP", "KR", "IN", "AU", "NZ", "HK", "SG", "ZA"];
+        let ibans = Iban.find(text, source);
+        let mut out = Vec::new();
+        for c in BIC_RE.captures_iter(text) {
+            let m = c.get(0).expect("match");
+            if iban_len(&c[1]).is_none() && !OTHER.contains(&&c[1]) {
+                continue;
+            }
+            let line_of = |p: usize| text[..p].matches('\n').count();
+            let near_iban = ibans.iter().any(|f| line_of(f.range.start).abs_diff(line_of(m.start())) <= 2);
+            let above = crate::detect::util::text_before(text, m.start(), 1).replace('_', " ");
+            if crate::detect::util::label_before(&BIC_LABEL, text, m.start(), 0) || BIC_LABEL_ABOVE.is_match(&above) {
+                out.push(Finding::new(m.range(), Confidence::High));
+            } else if near_iban {
+                out.push(Finding::new(m.range(), Confidence::Low));
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -210,8 +252,30 @@ mod tests {
             assert!(strs(&Iban, t).is_empty(), "{t}");
         }
         // Digit runs without an IBAN shape or label are not IBANs.
-        for t in ["Totale 4111 2222 3333 4444 5555", "1234 5678 9012 3456", "GST ID NO: 001234567890 REF 1234 5678"] {
+        for t in [
+            "Totale 4111 2222 3333 4444 5555",
+            "1234 5678 9012 3456",
+            "GST ID NO: 001234567890 REF 1234 5678",
+            "Inv No000123456789",
+        ] {
             assert!(hits(&Iban, t, Source::Ocr).is_empty(), "{t}");
+        }
+    }
+
+    #[test]
+    fn bic_codes() {
+        let c = |t: &str| hits(&Bic, t, Source::Text);
+        assert_eq!(c("BIC/SWIFT: FAKEITMMXXX"), [("FAKEITMMXXX".into(), Confidence::High)]);
+        assert_eq!(c("swift code FAKEDEFF"), [("FAKEDEFF".into(), Confidence::High)]);
+        assert_eq!(c("BIC/SWIFT\nFAKEDEFF"), [("FAKEDEFF".into(), Confidence::High)]);
+        // A label with its own value above doesn't make the next line a BIC.
+        assert_eq!(c("BIC: FAKEITMM\nDATABASE URL: x"), [("FAKEITMM".into(), Confidence::High)]);
+        // Next to an IBAN (the fake one used elsewhere in these tests).
+        let t = "IT60 X054 2811 1010 0000 0123 456\nFAKEITMM";
+        assert_eq!(c(t), [("FAKEITMM".into(), Confidence::Low)]);
+        // Capitalised words, and codes with no real country, are not BICs.
+        for t in ["BANK TRANSFER CONFIRMED", "IT60 X054 2811 1010 0000 0123 456 TRANSFER", "SWIFT ABCDQQ12"] {
+            assert!(c(t).is_empty(), "{t}");
         }
     }
 

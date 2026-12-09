@@ -41,6 +41,14 @@ BIP39 = Path(__file__).resolve().parent.parent / "src" / "detect" / "rules" / "b
 B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
 
+def luhn_ok(digits):
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        n = int(ch) * (2 if i % 2 else 1)
+        total += n - 9 if n > 9 else n
+    return total % 10 == 0
+
+
 def find_fonts():
     found = []
     for name in FONT_FILES:
@@ -169,6 +177,11 @@ class Secrets:
                 ("seed_phrase", ["Seed phrase", "Recovery phrase", "Mnemonic", "Frase di recupero"], self.seed_phrase),
                 ("password", ["DATABASE_URL", "Connection", "DSN"], self.url_password),
                 ("api_keys", ["token", "API key", "key"], self.api_key_new),
+                ("mrz", ["MRZ", "Passaporto", "Passport"], self.mrz),
+                ("id_numbers", ["Documento", "ID", "N."], self.id_number),
+                ("bic", ["BIC", "SWIFT", "BIC/SWIFT"], self.bic),
+                ("birth_date", ["Nato il", "Data di nascita", "DOB", "Date of birth"], self.birth_date),
+                ("plate", ["Targa", "Plate"], self.plate),
             ]
         self.span = None
         cat, labels, fn = self.rng.choice(kinds)
@@ -190,6 +203,78 @@ class Secrets:
         start = len(f"{scheme}://{user}:")
         self.span = (start, start + len(pw))
         return url
+
+    @staticmethod
+    def mrz_check(s):
+        val = lambda c: 0 if c == "<" else int(c) if c.isdigit() else ord(c) - 55
+        return str(sum(val(c) * (7, 3, 1)[i % 3] for i, c in enumerate(s)) % 10)
+
+    def mrz(self):
+        """Line 2 of a passport MRZ (TD3, 44 characters) with valid check digits."""
+        up = string.ascii_uppercase
+        number = self.rand(up + string.digits, 9)
+        born = self.it.date_of_birth(minimum_age=18, maximum_age=80).strftime("%y%m%d")
+        expiry = self.it.future_date(end_date="+3650d").strftime("%y%m%d")
+        c = self.mrz_check
+        line = (number + c(number) + self.rng.choice(["ITA", "DEU", "FRA", "ESP", "NLD"]) + born + c(born)
+                + self.rng.choice("MF") + expiry + c(expiry) + "<" * 14 + "<")
+        return line + c(line[0:10] + line[13:20] + line[21:43])
+
+    def id_number(self):
+        """A fake EU ID number with a valid check; sets self.last_kind."""
+        d = string.digits
+        letters = "TRWAGMYFPDXBNJZSQVHLCKE"
+
+        def dni():
+            n = self.rand(d, 8)
+            return n + letters[int(n) % 23]
+
+        def nie():
+            p, n = self.rng.choice("XYZ"), self.rand(d, 7)
+            return p + n + letters[int("XYZ".index(p).__str__() + n) % 23]
+
+        def insee():
+            n = f"{self.rng.choice('12')}{self.rand(d, 2)}{self.rng.randint(1, 12):02d}{self.rng.randint(1, 95):02d}" \
+                + self.rand(d, 6)
+            key = 97 - int(n) % 97
+            return f"{n[0]} {n[1:3]} {n[3:5]} {n[5:7]} {n[7:10]} {n[10:13]} {key:02d}"
+
+        def nino():
+            first, second = "ABCEGHJKLMNPRSTWXYZ", "ABCEGHJKLMNPRSTWXYZ"
+            while (p := self.rng.choice(first) + self.rng.choice(second)) in ("BG", "GB", "NK", "KN", "TN", "NT", "ZZ"):
+                pass
+            return f"{p} {self.rand(d, 2)} {self.rand(d, 2)} {self.rand(d, 2)} {self.rng.choice('ABCD')}"
+
+        def tessera():
+            body = "80380" + self.rand(d, 14)
+            for c in d:
+                if luhn_ok(body + c):
+                    return body + c
+
+        kinds = {
+            "dni": dni,
+            "nie": nie,
+            "insee": insee,
+            "nino": nino,
+            "cie": lambda: self.rand(string.ascii_uppercase, 2) + self.rand(d, 5) + self.rand(string.ascii_uppercase, 2),
+            "tessera": tessera,
+        }
+        self.last_kind = self.rng.choice(list(kinds))
+        return kinds[self.last_kind]()
+
+    def bic(self):
+        up = string.ascii_uppercase
+        return self.rand(up, 4) + self.rng.choice(["IT", "DE", "FR", "ES", "NL"]) + self.rand(up + string.digits, 2) \
+            + (self.rand(up + string.digits, 3) if self.rng.random() < 0.5 else "")
+
+    def birth_date(self):
+        born = self.it.date_of_birth(minimum_age=18, maximum_age=90)
+        return born.strftime(self.rng.choice(["%d/%m/%Y", "%d.%m.%Y", "%Y-%m-%d", "%d-%m-%Y"]))
+
+    def plate(self):
+        letters = "ABCDEFGHJKLMNPRSTVWXYZ"
+        sep = self.rng.choice([" ", "", "-"])
+        return f"{self.rand(letters, 2)}{sep}{self.rand(string.digits, 3)}{sep}{self.rand(letters, 2)}"
 
     def api_key_new(self):
         """A fake token of a service added in v2.2; sets self.last_kind."""
@@ -258,7 +343,7 @@ def write_text(path: Path, secrets: Secrets, rng: random.Random):
                 parts.append((secrets.filler() + "\n", None))
             cat, label, value = secrets.make()
             prefix = "- " if ext == ".md" else ""
-            if cat == "password" or rng.random() < 0.6:
+            if cat == "password" or secrets.new or rng.random() < 0.6:
                 parts += [(f"{prefix}{label}: ", None), *secret_parts(secrets, value, cat), ("\n", None)]
             else:
                 parts += [(f"{prefix}{secrets.it.sentence(nb_words=4)[:-1]} ", None), *secret_parts(secrets, value, cat),
