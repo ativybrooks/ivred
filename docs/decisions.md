@@ -50,3 +50,16 @@ smallest. One line each, with the reason.
 - **Every v2.2 rule ships: none made a ticked false positive on FUNSD, SROIE or the manual set.** The only shown-but-unticked flags above 1 per 100 documents are on SROIE receipt photos, from the two older rules: bare digit runs (phone, 7.2/100) and Luhn-valid digit runs (card, 2.0/100, down from 13.8). Kept on purpose: an unlabelled phone or card number must stay visible.
 - **NI number: not when a hyphen joins it to more text.** The final SROIE run ticked one company registration number OCR read as an NI shape; fixed rather than dropping the rule.
 - **v2.2 is published as 2.2.0-rc1, a pre-release.** Final tags wait for the manual tests.
+
+## v3.0 Live mode
+
+- **Live mode is a go.** The spike met both bars: no frame with an unredacted detected value reached the mirror (0 of 26,189 values on screen in 4,177 frames), and 80-124 ms per frame at 1100×640-1840×1000 on this PC. Details in docs/live-mode.md.
+- **v3.0 is Live mode only; the snip hotkey, watched folder and command line move to v3.1.** Live mode is a large change on its own and gets its own release and manual test pass.
+- **Capture with PrintWindow (PW_RENDERFULLCONTENT), one window at a time.** It works for covered windows, needs no new dependency (the windows crate already in use) and no Graphics Capture permission prompt; the chosen window is the only thing read.
+- **The mirror is a separate window without capture protection; the main IVRed window keeps it.** Teams/Zoom/Meet share the mirror, never the original.
+- **Fail closed: a frame is shown only after it is redacted.** A failed OCR, or 3 failed captures in a row, blanks the mirror with "Paused"; one failed capture keeps the last redacted frame (windows fail now and then while resizing).
+- **One Windows OCR pass per frame, no second engine.** The full set of passes plus PaddleOCR takes about 3 s per frame; one pass takes 80-124 ms. Areas OCR can't read are blacked out instead.
+- **An unread area takes in the read words with digits next to it on its line.** In the spike OCR read "Card:" but not the number after it, and the unread-area box alone left part of the number visible.
+- **OCR mends for code fonts: Ø/ø in a word with digits reads as 0, and an address split at a dot or around '@' is joined.** Consolas text in Notepad hid an email and an IBAN without them. Applies to every image, so FUNSD, SROIE and the synthetic sets were rerun (see below).
+- **Start is disabled while My info is locked.** Live mode would otherwise run without the user's own values and show them.
+- **Auto-lock waits while Live mode runs.** Locking would stop the redaction mid-call.

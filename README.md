@@ -731,7 +731,9 @@ with capture protection off. Release builds do not contain this check.
   skips; phone and card rules that leave receipt numbers alone; seed
   phrases, passwords in URLs, more API keys, MRZ lines, EU ID numbers, BIC
   codes, dates of birth and plates
-- [ ] **v3:** snip-and-redact hotkey; watched folder with automatic
+- [ ] **v3.0:** Live mode: a redacted mirror of one window to share in
+  video calls
+- [ ] **v3.1:** snip-and-redact hotkey; watched folder with automatic
   redaction (originals kept in an encrypted holding folder for 7 days);
   command line and a git pre-commit hook
 - [ ] **v4:** optional local AI detection of names and addresses, through

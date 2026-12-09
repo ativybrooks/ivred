@@ -29,3 +29,27 @@ tick them when done.
       master (New issue > Missed detection).
 - [ ] The zip is about 24 MB (was 8 MB); SmartScreen and antivirus
       reaction to the larger exe.
+
+## v3.0 (Live mode)
+
+- [ ] Manual test pass on 3.0.0-rc1, then tag v3.0.0 (only the rc is
+      published, as a pre-release).
+- [ ] Share the "IVRed Live" mirror in a real call (Teams, Zoom, Meet):
+      the others see the redacted mirror, and IVRed's own window stays
+      hidden from the share.
+- [ ] Real apps with made-up data: a browser page, Outlook or another
+      mail client, a PDF viewer, a terminal, dark themes. Every detected
+      value is black in the mirror, also while scrolling and typing.
+- [ ] Windows PrintWindow can't capture (the mirror shows "Paused" or
+      stays black): some GPU-rendered apps, minimised windows. Note which.
+- [ ] CPU use during a call on a normal PC (not measured; frame time here
+      80-124 ms).
+- [ ] Two monitors, and display scaling above 100%: the mirror shows the
+      whole window and the boxes line up.
+- [ ] The window list in the picker: no junk or invisible windows, and
+      the window you want is there.
+- [ ] Locking My info while Live is on, and closing the mirror window,
+      both behave as expected (Start is off while locked; closing the
+      mirror stops Live).
+- [ ] The Notepad tab "live_fake.txt" (made-up data, used for testing
+      Live mode) can be closed without saving.
