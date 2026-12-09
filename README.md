@@ -701,10 +701,10 @@ with capture protection off. Release builds do not contain this check.
   navigation; a confirm step listing what still needs a look; undo/redo;
   Show original (hold Space or Ctrl+H); a shortcuts dialog and tooltips;
   screen reader support; an optional My info password; a new app icon
-- [ ] **v2.2:** detection: the phone rule on receipts, better OCR of scans
-  and small or blurred text; Windows OCR can skip a whole line with runs of
-  the same digit ("4111 1111 1111 1112"): try a second OCR engine or other
-  image preprocessing
+- [x] **v2.2:** a second, built-in OCR engine for the lines Windows OCR
+  skips; phone and card rules that leave receipt numbers alone; seed
+  phrases, passwords in URLs, more API keys, MRZ lines, EU ID numbers, BIC
+  codes, dates of birth and plates
 - [ ] **v3:** snip-and-redact hotkey; watched folder with automatic
   redaction (originals kept in an encrypted holding folder for 7 days);
   command line and a git pre-commit hook

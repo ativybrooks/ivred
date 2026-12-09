@@ -1,6 +1,6 @@
 [package]
 name = "ivred"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 description = "Offline redaction of sensitive data in images and text files"
 license = "MIT"

@@ -47,3 +47,6 @@ smallest. One line each, with the reason.
 - **Labels may be JSON keys or CSV cells** ("date_of_birth_0", "bic_8", "Rossi;Date of birth;..."): '_' reads as a space.
 - **Plates: only the Italian format since 1994.** Older and foreign plates are too varied to tell from codes, even after a label.
 - **The new synthetic set always labels values.** Label-gated rules can't be measured on unlabelled values.
+- **Every v2.2 rule ships: none made a ticked false positive on FUNSD, SROIE or the manual set.** The only shown-but-unticked flags above 1 per 100 documents are on SROIE receipt photos, from the two older rules: bare digit runs (phone, 7.2/100) and Luhn-valid digit runs (card, 2.0/100, down from 13.8). Kept on purpose: an unlabelled phone or card number must stay visible.
+- **NI number: not when a hyphen joins it to more text.** The final SROIE run ticked one company registration number OCR read as an NI shape; fixed rather than dropping the rule.
+- **v2.2 is published as 2.2.0-rc1, a pre-release.** Final tags wait for the manual tests.
