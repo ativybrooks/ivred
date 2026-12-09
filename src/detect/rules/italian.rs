@@ -37,15 +37,20 @@ impl Rule for CodiceFiscale {
         "Codice fiscale"
     }
     fn find(&self, text: &str, source: Source) -> Vec<Finding> {
+        // Omocodia replaces a few of the 7 digits with letters, never (in
+        // practice) all of them: 16-letter words ("HASPOSSIBILITIRS") are
+        // not codes, though 1 in 26 passes the check character.
+        let digits = |s: &str| s.bytes().filter(u8::is_ascii_digit).count() >= 3;
         let mut out: Vec<Finding> = CF_RE
             .find_iter(text)
+            .filter(|m| digits(m.as_str()))
             .map(|m| Finding::new(m.range(), checksum_confidence(cf_valid(&m.as_str().to_ascii_uppercase()))))
             .collect();
         if source == Source::Ocr {
             // OCR swaps look-alike letters and digits ("T10A" read as "T1OA").
             // Fix them by position (letters vs digits); the result must then
             // have the codice fiscale shape.
-            for m in CF_OCR.find_iter(text).filter(|m| !CF_RE.is_match(m.as_str())) {
+            for m in CF_OCR.find_iter(text).filter(|m| !CF_RE.is_match(m.as_str()) && digits(m.as_str())) {
                 let fixed = fix_cf_lookalikes(m.as_str());
                 if CF_RE.is_match(&fixed) {
                     out.push(Finding::new(m.range(), checksum_confidence(cf_valid(&fixed))));
@@ -152,6 +157,12 @@ mod tests {
         assert_eq!(strs(&CodiceFiscale, "CF: rssmra85t10a562s."), ["rssmra85t10a562s"]);
         assert_eq!(hits(&CodiceFiscale, "RSSMRA85T10A562T", Source::Text)[0].1, Confidence::Low);
         assert_eq!(hits(&CodiceFiscale, "RSSMRA85T10A562T", Source::Ocr)[0].1, Confidence::Low);
+        // All seven digits as omocodia letters: in practice a word, even
+        // with a valid check character.
+        let word =
+            ('A'..='Z').map(|c| format!("ABCDEFLMAMNALMN{c}")).find(|w| cf_valid(w)).expect("one check letter fits");
+        assert!(hits(&CodiceFiscale, &word, Source::Ocr).is_empty());
+        assert!(hits(&CodiceFiscale, &word.to_lowercase(), Source::Text).is_empty());
     }
 
     #[test]

@@ -74,6 +74,8 @@ fn keep(text: &str, r: &std::ops::Range<usize>) -> bool {
                 && !DATE.is_match(value)
                 && !NUMBER_BEFORE.is_match(text_before(text, r.start, 0))
                 && !LETTER_AFTER.is_match(line_after(text, r.end))
+                // More digit groups after it: part of a longer number.
+                && !line_after(text, r.end).trim_start_matches([' ', '-']).starts_with(|c: char| c.is_ascii_digit())
         }
     }
 }
@@ -268,6 +270,8 @@ mod tests {
         assert_eq!(conf("+39 06 1234 5678")[0].1, Confidence::High);
         // A time glued to the number.
         assert!(conf("10/01/2024 20:01 1010 008").is_empty());
+        // The start of a longer number.
+        assert!(conf("01 1010 005 0050063").is_empty());
         // Prices run together into a 9-digit "mobile".
         assert_eq!(conf("320 300 320")[0].1, Confidence::Low);
     }
