@@ -35,7 +35,7 @@ pub fn mask(rule_id: &str, kind: &str, matched: &str) -> String {
     let n = matched.chars().count();
     match (rule_id, kind) {
         ("email", _) => email(&flat),
-        ("password" | "combo_list" | "entropy", _) | ("api_keys", "AWS secret key") => {
+        ("password" | "combo_list" | "seed_phrase" | "entropy", _) | ("api_keys", "AWS secret key") => {
             format!("{} ({n} chars)", "•".repeat(8))
         }
         ("api_keys", "Private key") => format!("-----BEGIN … PRIVATE KEY----- ({} lines)", matched.lines().count()),

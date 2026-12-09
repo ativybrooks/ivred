@@ -82,7 +82,7 @@ impl Group {
     /// The group of a rule (`None` for a rule not listed here yet).
     pub fn of(rule_id: &str) -> Option<Group> {
         Some(match rule_id {
-            "api_keys" | "password" | "combo_list" | "entropy" => Group::Secrets,
+            "api_keys" | "password" | "combo_list" | "seed_phrase" | "entropy" => Group::Secrets,
             "iban" | "card" | "crypto" | "partita_iva" => Group::Money,
             "codice_fiscale" | "myinfo" => Group::Identity,
             "email" | "phone" | "url" | "ip" => Group::Contact,
@@ -111,15 +111,17 @@ impl Registry {
         use rules::*;
         Self::new(vec![
             Box::new(keys::ApiKeys),
+            // Before passwords: a URL with a password in it is redacted whole.
+            Box::new(url::Urls),
             Box::new(password::Passwords),
             Box::new(combo::ComboList),
-            Box::new(url::Urls),
             Box::new(email::Emails),
             Box::new(iban::Iban),
             Box::new(card::CreditCards),
             Box::new(italian::CodiceFiscale),
             Box::new(italian::PartitaIva),
             Box::new(crypto::CryptoWallets),
+            Box::new(seed::SeedPhrases),
             Box::new(ip::IpAddresses),
             Box::new(phone::PhoneNumbers),
             Box::new(entropy::HighEntropy),

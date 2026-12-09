@@ -25,3 +25,12 @@ smallest. One line each, with the reason.
 - **PaddleOCR reads the whole page, not only the gaps.** Windows also misreads lines it "reads"; gaps only gave 144/173. Safety over speed (about 6x slower per image).
 - **No preprocessing re-reads.** With PaddleOCR they add no line; less code.
 - **Models are pinned by SHA-256 from a PyPI wheel and fetched at build time; release builds require them (IVRED_REQUIRE_OCR_MODELS).** PyPI files are immutable; a dev build without them still works with Windows OCR only.
+- **Phone, after the OCR batch: "00"-prefixed numbers without a phone label are shown, not ticked, and dropped when a price is inside them; a time glued before a number rules it out; unlabelled 9-digit Italian mobiles are shown.** On SROIE OCR these were most of the remaining false ticks (item codes read together with prices, tax numbers whose label OCR garbled). Text runs unchanged.
+- **Card: a phone label or a time right before a number rules it out.** OCR joins TEL/FAX lines and date+time+receipt-number lines into card-length runs.
+- **URL rule now runs before the password rule.** An https URL with a password inside stays redacted whole; for other schemes (postgres://, mongodb://) the password rule redacts the password.
+- **New API key formats are ticked on their prefix and length alone.** Each has a fixed, distinctive prefix (glpat-, npm_, pypi-AgEIcHlwaS5vcmc, hf_, SG., shpat_, SK/AC + 32 hex, ...Q~); no hits on SROIE or FUNSD.
+- **Seed phrases: ticked only with a valid BIP39 checksum; 8+ list words after a seed/recovery phrase label are shown.** Unlabelled word runs without a checksum would match lists of common words; with a label, a misread or cut-short phrase must still be visible.
+- **Seed phrases: windows are matched from the end of a run.** "seed" and "phrase" are list words themselves and can pass the 4-bit checksum by chance.
+- **Seed phrases: glued tokens are split into list words.** OCR often drops spaces between words ("staffacid").
+- **BIP39 word list from trezor/python-mnemonic (MIT), hash-checked against bitcoin/bips.** Both copies are identical; the MIT text goes in the notices.
+- **New kinds are measured on a separate synthetic set (gen_synth.py --new, test-data/synth-new).** Adding them to the main set would reshuffle it and break comparison with earlier numbers.

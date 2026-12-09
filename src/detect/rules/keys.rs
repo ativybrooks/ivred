@@ -1,5 +1,6 @@
-//! API keys and tokens: AWS, GitHub, OpenAI/Anthropic-style keys, JWTs and
-//! PEM private key blocks.
+//! API keys and tokens: AWS, GitHub, GitLab, OpenAI/Anthropic, npm, PyPI,
+//! Hugging Face, Twilio, SendGrid, Azure, Shopify and more, JWTs and PEM
+//! private key blocks.
 
 use super::lazy_regex;
 use crate::detect::{Confidence, Finding, Rule, Source};
@@ -22,6 +23,19 @@ lazy_regex!(GOOGLE, r"\bAIza[0-9A-Za-z_\-]{35}");
 // OCR often reads the capital I of "AIza" as l or 1.
 lazy_regex!(GOOGLE_OCR, r"\bA[l1]za[0-9A-Za-z_\-]{35}");
 lazy_regex!(TELEGRAM, r"\b\d{8,10}:AA[0-9A-Za-z_\-]{33}");
+lazy_regex!(GITLAB, r"\bgl(?:pat|ptt|dt|rt|cbt|imt|oas|soat|ffct)-[0-9A-Za-z_\-]{20,64}");
+lazy_regex!(NPM, r"\bnpm_[A-Za-z0-9]{36}\b");
+// "pypi-" + base64 of a macaroon whose location is pypi.org.
+lazy_regex!(PYPI, r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_\-]{50,}");
+lazy_regex!(HUGGING_FACE, r"\bhf_[A-Za-z]{34}\b");
+// API key SID (SK...) and account SID (AC...): 32 lowercase hex digits.
+lazy_regex!(TWILIO, r"\b(?:SK|AC)[0-9a-f]{32}\b");
+lazy_regex!(SENDGRID, r"\bSG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}");
+// Storage / Service Bus keys in connection strings, and Entra ID client
+// secrets ("abc8Q~...").
+lazy_regex!(AZURE_KEY, r"(?i)\b(?:AccountKey|SharedAccessKey)=([A-Za-z0-9+/]{40,86}={0,2})");
+lazy_regex!(AZURE_SECRET, r"\b[A-Za-z0-9_~.\-]{3}\dQ~[A-Za-z0-9_~.\-]{31,34}");
+lazy_regex!(SHOPIFY, r"\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b");
 
 /// Characters a token can contain besides letters and digits.
 const TOKEN: &str = "_-";
@@ -116,6 +130,21 @@ impl Rule for ApiKeys {
         out.extend(
             TELEGRAM.find_iter(text).filter(|m| ends(text, m, TOKEN)).map(|m| high(m.range(), "Telegram bot token")),
         );
+        for (re, kind) in [
+            (&GITLAB, "GitLab token"),
+            (&NPM, "npm token"),
+            (&PYPI, "PyPI token"),
+            (&HUGGING_FACE, "Hugging Face token"),
+            (&TWILIO, "Twilio key"),
+            (&SENDGRID, "SendGrid key"),
+            (&AZURE_SECRET, "Azure secret"),
+            (&SHOPIFY, "Shopify token"),
+        ] {
+            out.extend(re.find_iter(text).filter(|m| ends(text, m, TOKEN)).map(|m| high(m.range(), kind)));
+        }
+        for c in AZURE_KEY.captures_iter(text) {
+            out.push(high(c.get(1).expect("group 1").range(), "Azure key"));
+        }
         if source == Source::Ocr {
             out.extend(split_tokens(text));
         }
@@ -260,6 +289,43 @@ mod tests {
         // Not on plain text, and not for short prefixes followed by words.
         assert!(ApiKeys.find(t, Source::Text).is_empty());
         assert!(ApiKeys.find("ask sk-learn is a library", Source::Ocr).is_empty());
+    }
+
+    #[test]
+    fn finds_more_service_tokens() {
+        // Made up, assembled at run time like the others.
+        let gitlab = format!("gl{}-{}", "pat", "Fake0Token_fake-1234");
+        let npm = format!("np{}_{}", "m", "FakeNpmToken0123456789abcdefghijklmn");
+        let pypi = format!("py{}-{}{}", "pi", "AgEIcHlwaS5vcmc", "CJfakeFAKEfake0123456789-_".repeat(2));
+        let hf = format!("h{}_{}", "f", "FakeHuggingFaceTokenabcdefghijklmn");
+        let twilio = format!("S{}{}", "K", "0123456789abcdef".repeat(2));
+        let sendgrid =
+            format!("S{}.{}.{}", "G", "Fake_SendGrid-Key01234", "Fake0SendGrid0Secret0Part0abcdefghijklmnopq");
+        let azure = format!("abc8{}~{}", "Q", "Fake.Azure_Client-Secret0123456");
+        let shopify = format!("shp{}_{}", "at", "0123456789abcdef".repeat(2));
+        let t = format!("{gitlab} {npm} {pypi} {hf} {twilio} {sendgrid} {azure} {shopify}");
+        let k = kinds(&t);
+        for (kind, v) in [
+            ("GitLab token", &gitlab),
+            ("npm token", &npm),
+            ("PyPI token", &pypi),
+            ("Hugging Face token", &hf),
+            ("Twilio key", &twilio),
+            ("SendGrid key", &sendgrid),
+            ("Azure secret", &azure),
+            ("Shopify token", &shopify),
+        ] {
+            assert!(k.contains(&(kind, v.clone())), "{kind} {v} not in {k:?}");
+        }
+        assert_eq!(k.len(), 8, "{k:?}");
+        let key = "FakeAzureStorageKey0123456789+/".repeat(3)[..86].to_string() + "==";
+        let conn = format!("DefaultEndpointsProtocol=https;AccountName=fake;AccountKey={key};EndpointSuffix=core");
+        assert_eq!(kinds(&conn), [("Azure key", key)]);
+        // Near misses: wrong length, uppercase hex, ordinary words.
+        let upper_hex = format!("S{}{}", "K", "0123456789ABCDEF".repeat(2));
+        for t in ["npm_short", &upper_hex, "hf_token", "shpat_xyz", "glpat-short"] {
+            assert!(kinds(t).is_empty(), "{t}: {:?}", kinds(t));
+        }
     }
 
     #[test]

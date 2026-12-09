@@ -10,6 +10,7 @@ lazy_regex!(
     KEY,
     r#"(?i)\b(?:[a-z0-9]+[_-])*(?:pass(?:word|wd|phrase)?|pwd|psw|pw|secret)(?:[_-]?\d+)?\b["']?[ \t]*([:=])[ \t]*"#
 );
+lazy_regex!(URL_CREDENTIALS, r#"(?i)\b[a-z][a-z0-9+.\-]{1,30}://[^\s:/@"'<>]*:([^\s/"'<>]+)@[a-z0-9\[]"#);
 
 pub struct Passwords;
 
@@ -45,6 +46,12 @@ impl Rule for Passwords {
             if !range.is_empty() {
                 out.push(Finding::new(range, Confidence::High));
             }
+        }
+        // scheme://user:password@host (database URLs, connection strings).
+        // The password may itself contain ':' or '@'; the host follows the
+        // last '@' before any '/', whitespace or quote.
+        for c in URL_CREDENTIALS.captures_iter(text) {
+            out.push(Finding::new(c.get(1).expect("group 1").range(), Confidence::High).kind("URL password"));
         }
         out
     }
@@ -96,5 +103,21 @@ mod tests {
     #[test]
     fn ignores_labels_without_value() {
         assert!(strs(&Passwords, "Password:\nUsername: bob\npassword_hash=xyz").is_empty());
+    }
+
+    #[test]
+    fn passwords_in_urls() {
+        for (t, want) in [
+            ("DATABASE_URL=postgres://app:s3cr3t-Pa55@db.example.com:5432/app", "s3cr3t-Pa55"),
+            ("mongodb+srv://admin:Fake:P@ss@cluster0.example.net/test", "Fake:P@ss"),
+            ("redis://:FakeRedisPass@127.0.0.1:6379", "FakeRedisPass"),
+            ("see https://user:hunter2@example.org/x.", "hunter2"),
+        ] {
+            assert_eq!(strs(&Passwords, t), [want], "{t}");
+        }
+        // No password: user@host, a port, an email address.
+        for t in ["ssh://git@example.com:22/repo", "http://example.com:8080/a", "mailto:anna@example.com"] {
+            assert!(strs(&Passwords, t).is_empty(), "{t}");
+        }
     }
 }

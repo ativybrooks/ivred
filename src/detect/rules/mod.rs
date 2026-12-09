@@ -11,6 +11,7 @@ pub mod italian;
 pub mod keys;
 pub mod password;
 pub mod phone;
+pub mod seed;
 pub mod url;
 
 /// Compiles a regex once, on first use.

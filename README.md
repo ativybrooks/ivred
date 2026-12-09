@@ -213,15 +213,16 @@ this repository's release workflow built.
 | Category | Notes |
 |---|---|
 | Email addresses | |
-| Phone numbers | Italian mobile/landline and international (+XX) formats, with spaces or dashes |
+| Phone numbers | Italian mobile/landline and international (+XX) formats, with spaces or dashes; any format after a phone label (TEL, FAX, H/P). Numbers after another label (GST, INVOICE, REG) are skipped; bare unlabelled digit runs are shown unticked |
 | IBAN | All SEPA countries, length and mod-97 check; groups with spaces or dashes |
-| Credit card numbers | 13–19 digits, Luhn check |
+| Credit card numbers | 13–19 digits, Luhn check, network prefix and length (Visa, Mastercard, Amex, Discover, JCB, Diners, UnionPay, Maestro, Mir). 13-digit numbers (product barcodes) and numbers without a known network need a card label; invoice, reference and phone lines are skipped; a price after the number unticks it |
 | Codice fiscale | Including omocodia and the check character |
 | Partita IVA | Check digit; high confidence with `IT` prefix or a nearby "P.IVA"/"VAT" label |
-| API keys & tokens | AWS, GitHub, Anthropic, OpenAI, Discord (incl. `mfa.`), Slack, Stripe secret keys, Google API keys, Telegram bot tokens, JWT, PEM private keys |
-| Passwords | Only the value after `password:`, `pwd=`, `"db_password": "…"` and similar |
+| API keys & tokens | AWS, GitHub, GitLab, Anthropic, OpenAI, npm, PyPI, Hugging Face, Twilio, SendGrid, Azure (storage keys, client secrets), Shopify, Discord (incl. `mfa.`), Slack, Stripe secret keys, Google API keys, Telegram bot tokens, JWT, PEM private keys |
+| Passwords | Only the value after `password:`, `pwd=`, `"db_password": "…"` and similar, and the password in `scheme://user:password@host` (database URLs, connection strings) |
 | Combo lists | `email:password`, `user:password`, `email:password:extra` lines (`:` or `;`); only the password field |
 | Crypto wallets | Bitcoin (legacy and bech32, checksummed), Ethereum, Monero |
+| Seed phrases | 12–24 words of the English BIP39 list with a valid checksum (also numbered, or with spaces OCR dropped); 8 or more list words after a "seed phrase" / "recovery phrase" label are shown unticked |
 | IP addresses | IPv4 and IPv6 |
 | URLs | `http(s)://`, `www.`, `.onion` |
 | Random-looking strings | Tokens and keys with no known prefix: 20+ characters (16+ after a key, secret, token or password label) of mixed letters, digits and symbols that read as random. Always low confidence and unticked; in OCR text only after such a label. Identifiers, file paths, URLs, UUIDs, hashes next to sha/md5/commit, and embedded base64 images are skipped |
@@ -443,11 +444,12 @@ others; treat these numbers as a regression baseline, not a guarantee.
   a random-looking token is flagged only after a key, secret, token or
   password label (OCR misreads look random too). Add your own passwords to
   [My info](#my-info) if they might appear.
-- **The phone rule misfires on receipts.** On receipt photos (the public
-  SROIE set) it ticks some numbers that aren't phones: barcodes, dates and
-  item-code or price lines. Every other copy of such a value is then ticked
-  too, as *copy of …*. Untick the item and its copies are unticked with it.
-  A fix is planned for v2.2.
+- **Phone numbers on receipts are not perfect.** On receipt photos (the
+  public SROIE set) a few numbers that aren't phones are still ticked when
+  OCR garbles their label ("CST 0." for "GST NO:"), and about 3 in 100
+  receipts show an unticked bare digit run to check. Every other copy of a
+  ticked value is ticked too, as *copy of …*; untick the item and its
+  copies are unticked with it.
 - **Scanned pages in PDFs rely on OCR and are much weaker than text.** On the
   synthetic PDF set, values in a PDF's text layer and form fields are found
   100% of the time. Values inside images are not:

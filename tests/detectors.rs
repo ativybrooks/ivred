@@ -33,6 +33,8 @@ fn every_category_is_found() {
         ("password", "hunter2"),
         ("crypto", "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2"),
         ("crypto", "0x52908400098527886E0F7030069857D2E4169EE7"),
+        ("password", "Fake-Db-Pass1"),
+        ("seed_phrase", "legal winner thank year wave sausage worth useful legal winner thank yellow"),
     ];
     for (rule, s) in expected {
         assert!(

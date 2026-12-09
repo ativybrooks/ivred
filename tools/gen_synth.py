@@ -37,6 +37,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 FONT_DIRS = [Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts", Path("/usr/share/fonts/truetype")]
 FONT_FILES = ["arial.ttf", "times.ttf", "consola.ttf", "segoeui.ttf", "calibri.ttf", "verdana.ttf",
               "georgia.ttf", "cour.ttf", "tahoma.ttf", "trebuc.ttf"]
+BIP39 = Path(__file__).resolve().parent.parent / "src" / "detect" / "rules" / "bip39_english.txt"
 B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
 
@@ -58,8 +59,13 @@ def find_fonts():
 class Secrets:
     """Fake values per category. `make()` returns (category, label, value)."""
 
-    def __init__(self, rng: random.Random, seed: int):
+    def __init__(self, rng: random.Random, seed: int, new: bool = False):
         self.rng = rng
+        # --new: only the kinds added in v2.2, so the main set stays as it was.
+        self.new = new
+        # (start, end) of the secret inside the last value, when only part
+        # of it is secret (the password in a database URL).
+        self.span = None
         self.it = Faker("it_IT")
         self.eu = [Faker(loc) for loc in ("de_DE", "fr_FR", "es_ES", "nl_NL")]
         for i, f in enumerate([self.it] + self.eu):
@@ -158,9 +164,49 @@ class Secrets:
             ("api_keys", ["token", "API key", "key"], self.api_key),
             ("crypto", ["Wallet", "BTC", "Indirizzo"], self.crypto),
         ]
+        if self.new:
+            kinds = [
+                ("seed_phrase", ["Seed phrase", "Recovery phrase", "Mnemonic", "Frase di recupero"], self.seed_phrase),
+                ("password", ["DATABASE_URL", "Connection", "DSN"], self.url_password),
+                ("api_keys", ["token", "API key", "key"], self.api_key_new),
+            ]
+        self.span = None
         cat, labels, fn = self.rng.choice(kinds)
         self.last_kind = cat
         return cat, self.rng.choice(labels), fn()
+
+    def seed_phrase(self):
+        """12 words with a valid BIP39 checksum (random entropy: an empty wallet)."""
+        words = BIP39.read_text("utf-8").split()
+        entropy = bytes(self.rng.getrandbits(8) for _ in range(16))
+        bits = "".join(f"{b:08b}" for b in entropy) + f"{hashlib.sha256(entropy).digest()[0]:08b}"[:4]
+        return " ".join(words[int(bits[i:i + 11], 2)] for i in range(0, 132, 11))
+
+    def url_password(self):
+        scheme = self.rng.choice(["postgres", "postgresql", "mysql", "mongodb+srv", "redis", "amqp"])
+        user = self.it.user_name()
+        pw = self.rand(string.ascii_letters + string.digits + "!*-_.", self.rng.randint(8, 16))
+        url = f"{scheme}://{user}:{pw}@{self.it.domain_name()}/{self.it.word()}"
+        start = len(f"{scheme}://{user}:")
+        self.span = (start, start + len(pw))
+        return url
+
+    def api_key_new(self):
+        """A fake token of a service added in v2.2; sets self.last_kind."""
+        an = string.ascii_letters + string.digits
+        hx = "0123456789abcdef"
+        kinds = {
+            "gitlab": lambda: "glpat-" + self.rand(an + "-_", 20),
+            "npm": lambda: "npm_" + self.rand(an, 36),
+            "pypi": lambda: "pypi-AgEIcHlwaS5vcmc" + self.rand(an + "-_", 60),
+            "huggingface": lambda: "hf_" + self.rand(string.ascii_letters, 34),
+            "twilio": lambda: self.rng.choice(["SK", "AC"]) + self.rand(hx, 32),
+            "sendgrid": lambda: "SG." + self.rand(an + "-_", 22) + "." + self.rand(an + "-_", 43),
+            "shopify": lambda: self.rng.choice(["shpat_", "shpss_"]) + self.rand(hx, 32),
+            "azure": lambda: self.rand(an, 3) + self.rand(string.digits, 1) + "Q~" + self.rand(an + "_.-", 34),
+        }
+        self.last_kind = self.rng.choice(list(kinds))
+        return kinds[self.last_kind]()
 
     def filler(self):
         """A line with no secret (names and addresses are not detected in v1)."""
@@ -186,7 +232,7 @@ def write_text(path: Path, secrets: Secrets, rng: random.Random):
         parts.append(("nome;campo;valore\n", None))
         for _ in range(n):
             cat, label, value = secrets.make()
-            parts += [(f"{secrets.it.last_name()};{label};", None), (value, cat, secrets.last_kind), ("\n", None)]
+            parts += [(f"{secrets.it.last_name()};{label};", None), *secret_parts(secrets, value, cat), ("\n", None)]
     elif ext == ".json":
         parts.append(("{\n", None))
         for i in range(n):
@@ -194,14 +240,14 @@ def write_text(path: Path, secrets: Secrets, rng: random.Random):
             key = label.lower().replace(" ", "_").replace(".", "")
             if cat == "password":
                 key = "password"
-            parts += [(f'  "{key}_{i}": "', None), (value, cat, secrets.last_kind), ('",\n', None)]
+            parts += [(f'  "{key}_{i}": "', None), *secret_parts(secrets, value, cat), ('",\n', None)]
         parts.append(('  "note": "fake data"\n}\n', None))
     elif ext == ".log":
         for _ in range(n):
             ts = f"2026-0{rng.randint(1, 9)}-1{rng.randint(0, 9)}T1{rng.randint(0, 9)}:3{rng.randint(0, 9)}:00Z"
             cat, label, value = secrets.make()
             sep = "=" if cat == "password" else ": "
-            parts += [(f"{ts} INFO request {label}{sep}", None), (value, cat, secrets.last_kind), ("\n", None)]
+            parts += [(f"{ts} INFO request {label}{sep}", None), *secret_parts(secrets, value, cat), ("\n", None)]
             if rng.random() < 0.4:
                 parts.append((f"{ts} DEBUG {secrets.filler()}\n", None))
     else:  # .txt / .md
@@ -213,12 +259,20 @@ def write_text(path: Path, secrets: Secrets, rng: random.Random):
             cat, label, value = secrets.make()
             prefix = "- " if ext == ".md" else ""
             if cat == "password" or rng.random() < 0.6:
-                parts += [(f"{prefix}{label}: ", None), (value, cat, secrets.last_kind), ("\n", None)]
+                parts += [(f"{prefix}{label}: ", None), *secret_parts(secrets, value, cat), ("\n", None)]
             else:
-                parts += [(f"{prefix}{secrets.it.sentence(nb_words=4)[:-1]} ", None), (value, cat, secrets.last_kind),
+                parts += [(f"{prefix}{secrets.it.sentence(nb_words=4)[:-1]} ", None), *secret_parts(secrets, value, cat),
                           (f" {secrets.it.sentence(nb_words=3)}\n", None)]
 
     return encode_parts(path, parts, ext[1:])
+
+
+def secret_parts(secrets, value, cat):
+    """The value as parts, only its secret span (if any) marked secret."""
+    if secrets.span is None:
+        return [(value, cat, secrets.last_kind)]
+    i, j = secrets.span
+    return [(value[:i], None), (value[i:j], cat, secrets.last_kind), (value[j:], None)]
 
 
 def encode_parts(path, parts, condition):
@@ -313,6 +367,10 @@ def render_image(secrets: Secrets, rng: random.Random, fonts):
         cat, label, value = secrets.make()
         if layout == "receipt" and d.textlength(value, font=font) > w - 2 * x0:
             continue
+        # The new set: the value must fit wherever the layout puts it.
+        value_x = x0 + max(label_w + 12, d.textlength(f"{label}: ", font=font))
+        if secrets.new and value_x + d.textlength(value, font=font) > w - 20:
+            continue
         label_text = f"{label}:"
         if layout == "form":
             d.rectangle([x0 - 8, y - 6, x0 + label_w + 12 + d.textlength(value, font=font) + 16, y + line_h - 6],
@@ -325,7 +383,13 @@ def render_image(secrets: Secrets, rng: random.Random, fonts):
             vx = x0 + d.textlength(label_text + " ", font=font)
         d.text((x0, y), label_text, font=font, fill=th["muted"] if layout == "screenshot" else th["fg"])
         d.text((vx, y), value, font=font, fill=th["fg"])
-        l, t, r, b = d.textbbox((vx, y), value, font=font)
+        if secrets.span:
+            i, j = secrets.span
+            sx = vx + d.textlength(value[:i], font=font)
+            l, t, r, b = d.textbbox((sx, y), value[i:j], font=font)
+            value = value[i:j]
+        else:
+            l, t, r, b = d.textbbox((vx, y), value, font=font)
         truth.append({"category": cat, "kind": secrets.last_kind, "value": value, "bbox": [l, t, r - l, b - t]})
         y += line_h
 
@@ -381,12 +445,13 @@ def main():
     ap.add_argument("--texts", type=int, default=50)
     ap.add_argument("--combos", type=int, default=15)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--new", action="store_true", help="only the kinds added in v2.2 (test-data/synth-new)")
     args = ap.parse_args()
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(args.seed)
-    secrets = Secrets(rng, args.seed)
+    secrets = Secrets(rng, args.seed, args.new)
     fonts = find_fonts()
     total = 0
 

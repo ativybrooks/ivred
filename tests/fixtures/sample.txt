@@ -12,3 +12,5 @@ token ghp_a1B2a1B2a1B2a1B2a1B2a1B2a1B2a1B2a1B2
 password=hunter2
 BTC 1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2
 ETH 0x52908400098527886E0F7030069857D2E4169EE7
+DATABASE_URL=postgres://app:Fake-Db-Pass1@db.example.com:5432/app
+Seed phrase: legal winner thank year wave sausage worth useful legal winner thank yellow
