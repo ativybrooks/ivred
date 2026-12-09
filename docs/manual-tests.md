@@ -27,5 +27,5 @@ tick them when done.
       visible). Is that acceptable?
 - [ ] The "Missed detection" issue form renders on GitHub once v2.2 is on
       master (New issue > Missed detection).
-- [ ] The zip is about 20 MB (was 4 MB); SmartScreen and antivirus
+- [ ] The zip is about 24 MB (was 8 MB); SmartScreen and antivirus
       reaction to the larger exe.

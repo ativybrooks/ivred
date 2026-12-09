@@ -70,7 +70,7 @@ PaddleOCR already answers the question.
   pass actually reads words.
 - PaddleOCR goes in the **main zip**, run by rten (a pure-Rust model
   runtime, no onnxruntime DLL). The two models are embedded in ivred.exe:
-  the zip grows from 4.3 MB to 19.9 MB (+15.6 MB), within the 20 MB limit.
+  the zip grows by 15.6 MB (rc1 release zip: 8.2 → 24.1 MB), within the 20 MB limit.
   They come from the rapidocr-onnxruntime 1.4.4 wheel on PyPI, pinned by
   SHA-256 in tools/fetch_ocr_models.ps1 and build.rs. Nothing is
   downloaded at run time.
