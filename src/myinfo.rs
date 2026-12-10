@@ -184,6 +184,9 @@ struct Pattern {
     typos: u32,
     /// Only matches standing alone, not inside a longer word.
     whole_word: bool,
+    /// Copies of a value without digits (a name): not joined to more
+    /// letters, even when found inside longer text.
+    letter_bounded: bool,
     /// Copies only: a match that starts or ends with a digit must not
     /// continue into more digits (a number inside a longer number is
     /// another number)...
@@ -201,6 +204,7 @@ impl Pattern {
             folded,
             typos: typos_allowed(len),
             whole_word: true,
+            letter_bounded: false,
             digit_bounded: false,
             exact_anywhere: false,
         })
@@ -263,6 +267,7 @@ impl MyInfo {
         let mut patterns = patterns(value);
         for (i, p) in patterns.iter_mut().enumerate() {
             p.whole_word = p.folded.chars.len() < COPY_SUBSTRING_LEN;
+            p.letter_bounded = !value.chars().any(|c| c.is_ascii_digit());
             p.digit_bounded = true;
             // Other forms ("333 1234567" for "+39 333 1234567") don't.
             p.exact_anywhere = i == 0;
@@ -301,7 +306,12 @@ impl Rule for MyInfo {
                 if p.digit_bounded && !(p.exact_anywhere && cost == 0) && !digit_bounded(text, &bytes) {
                     continue;
                 }
-                if !p.whole_word || standalone(text, &bytes, source) {
+                let fits = if p.whole_word {
+                    standalone(text, &bytes, source)
+                } else {
+                    !p.letter_bounded || letter_bounded(text, &bytes, source)
+                };
+                if fits {
                     hits.push((cost, bytes));
                 }
             }
@@ -330,6 +340,23 @@ fn standalone(text: &str, range: &Range<usize>, source: Source) -> bool {
     let (before, first) = (char_before(text, range.start), char_after(text, range.start));
     let (last, after) = (char_before(text, range.end), char_after(text, range.end));
     (!before.is_some_and(is_word) || camel(before, first)) && (!after.is_some_and(is_word) || camel(last, after))
+}
+
+/// `range` of `text` doesn't start or end in the middle of a run of letters
+/// ("Giulia" in "Giuliana" is another name). A copy may still be joined to
+/// digits or punctuation ("ZENANDCOFFEE2024"), or, in OCR text, to a word
+/// starting with a capital. (Values with digits, secrets mostly, are found
+/// inside any longer word: there they are still the same secret.)
+fn letter_bounded(text: &str, range: &Range<usize>, source: Source) -> bool {
+    use crate::detect::util::{char_after, char_before};
+    let joined = |a: Option<char>, b: Option<char>| {
+        a.is_some_and(char::is_alphabetic)
+            && b.is_some_and(char::is_alphabetic)
+            && !(source == Source::Ocr && a.is_some_and(char::is_lowercase) && b.is_some_and(char::is_uppercase))
+    };
+    let (before, first) = (char_before(text, range.start), char_after(text, range.start));
+    let (last, after) = (char_before(text, range.end), char_after(text, range.end));
+    !joined(before, first) && !joined(last, after)
 }
 
 /// `range` of `text` doesn't start or end in the middle of a run of digits.
@@ -589,6 +616,19 @@ mod tests {
         // A shorter form of a phone number doesn't count there either.
         assert!(find("002 0023885", "Bill 20180209513200023885").is_empty());
         assert_eq!(find("+39 3331234567", "tel 3331234567"), ["3331234567"]);
+    }
+
+    #[test]
+    fn a_name_is_not_found_inside_a_longer_name() {
+        // 04_my_info.pdf's near-miss line, with a single-word entry.
+        let line = "Giuliana Ferrari, Via dei Tigli 41, Bologna";
+        assert!(rule(&["Giulia"]).find(line, Source::Text).is_empty());
+        assert!(rule(&["Giulia"]).find(line, Source::Ocr).is_empty());
+        // Nor as a copy of a ticked "Giulia" (copies of 6+ characters are
+        // otherwise also found joined to other text).
+        assert!(MyInfo::copies("Giulia").find(line, Source::Ocr).is_empty());
+        assert!(MyInfo::copies("Giulia").find(line, Source::Text).is_empty());
+        assert_eq!(MyInfo::copies("Giulia").find("Giulia Ferraresi", Source::Text).len(), 1);
     }
 
     #[test]
