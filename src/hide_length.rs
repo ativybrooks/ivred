@@ -7,8 +7,9 @@
 //! pages have no font to measure, so the text height is the one measure
 //! every source shares). When nothing else is written after it on its line,
 //! it is extended to the right edge of the page's text instead, so a value
-//! ending a line gives away nothing at all. Boxes only grow, and never past
-//! the page or image.
+//! ending a line gives away nothing at all. A box never ends inside a word:
+//! if the step lands in one, the box takes the rest of it. Boxes only grow,
+//! and never past the page or image.
 
 use crate::raster::PixelRect;
 
@@ -16,9 +17,14 @@ use crate::raster::PixelRect;
 /// are tall, so one step is about four characters.
 pub const STEP_HEIGHTS: f32 = 2.0;
 
+/// Pieces of text closer than this (in box heights) are one word: the
+/// letters of a text layer touch, words are a space apart.
+const SAME_WORD_GAP: f32 = 0.12;
+
 /// `b` widened; `text` is every piece of text known on the page (OCR words,
-/// text-layer characters), used to find what else is on `b`'s line and where
-/// the text column ends; `page_width` is the clip limit.
+/// text-layer letters and digits), used to find what else is on `b`'s line,
+/// where its words end and where the text column ends; `page_width` is the
+/// clip limit.
 pub fn widen(b: PixelRect, text: &[PixelRect], page_width: f32) -> PixelRect {
     if b.w <= 0.0 || b.h <= 0.0 {
         return b;
@@ -36,6 +42,19 @@ pub fn widen(b: PixelRect, text: &[PixelRect], page_width: f32) -> PixelRect {
     if ends_line {
         let column = outside().chain(std::iter::once(&b)).map(PixelRect::right).fold(0.0, f32::max);
         right = right.max(column);
+    } else {
+        // Never stop inside a word: take in a piece the edge falls in, then
+        // every piece touching it, until a space.
+        let mut grew = true;
+        while grew {
+            grew = false;
+            for t in outside().filter(same_line) {
+                if t.x < right + SAME_WORD_GAP * b.h && t.right() > right && t.x > b.x {
+                    right = t.right();
+                    grew = true;
+                }
+            }
+        }
     }
     let right = right.min(page_width).max(b.right());
     PixelRect::new(b.x, b.y, right - b.x, b.h)
@@ -64,6 +83,24 @@ mod tests {
         let a = widen(r(50.0, 100.0, 45.0, 20.0), &[after], 2000.0);
         let b = widen(r(50.0, 100.0, 78.0, 20.0), &[after], 2000.0);
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_box_never_ends_inside_a_word() {
+        // "Giulia Ferraresi abita" as letters of a text layer: 10 px each,
+        // touching within a word, a 6 px space between words.
+        let mut letters = Vec::new();
+        let mut x = 0.0;
+        for word in ["Giulia", "Ferraresi", "abita"] {
+            for _ in word.chars() {
+                letters.push(r(x, 100.0, 10.0, 20.0));
+                x += 10.0;
+            }
+            x += 6.0;
+        }
+        // "Giulia" is 60 px: the 40 px step makes it 80, inside "Ferraresi".
+        let out = widen(r(0.0, 100.0, 60.0, 20.0), &letters, 2000.0);
+        assert_eq!(out.right(), 156.0, "takes the whole of \"Ferraresi\", not \"Fe\"");
     }
 
     #[test]

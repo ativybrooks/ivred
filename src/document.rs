@@ -700,7 +700,9 @@ impl Document {
                 let p = b.pages.get(page)?;
                 let PageState::Done { layer, ocr } = &p.state else { return None };
                 let mut text = words(ocr);
-                text.extend(layer.chars.iter().map(|(_, r)| *r));
+                // Letters and digits only: words are runs of them.
+                let alnum = |i: usize| layer.text[i..].chars().next().is_some_and(char::is_alphanumeric);
+                text.extend(layer.chars.iter().filter(|(i, _)| alnum(*i)).map(|(_, r)| *r));
                 Some(LengthContext { text, width: p.size?.0 as f32 })
             }
             Body::Text(_) => None,
