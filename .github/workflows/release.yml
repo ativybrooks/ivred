@@ -11,6 +11,10 @@ on:
 
 permissions:
   contents: write
+  # Build provenance: `gh attestation verify <zip> --repo ativybrooks/ivred`
+  # proves the zip was built by this workflow from this repository.
+  id-token: write
+  attestations: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -85,6 +89,11 @@ jobs:
         # licences and THIRD_PARTY_NOTICES.txt.
         shell: pwsh
         run: ./tools/package_release.ps1 -Tag "${{ github.ref_name }}"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.zip
 
       - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
