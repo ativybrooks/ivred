@@ -1,0 +1,47 @@
+name: Live mode showed something
+description: A value was visible in the IVRed Live window. Fake data only, please.
+title: "Live: "
+labels: ["live-mode"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Never paste real personal data, real keys or a screenshot of a real window here**: issues are public.
+        Reproduce it with made-up values first (change every digit and letter, keep the shape).
+  - type: input
+    id: app
+    attributes:
+      label: Which app was shared?
+      placeholder: "Notepad, Edge, Windows Terminal, …"
+    validations:
+      required: true
+  - type: checkboxes
+    id: state
+    attributes:
+      label: What was on screen
+      options:
+        - label: Dark theme
+        - label: Text selected on or next to the value
+        - label: The text caret on or next to the value
+        - label: Scrolling or typing at the time
+        - label: The window was resized or partly off screen
+  - type: textarea
+    id: example
+    attributes:
+      label: A fake example
+      description: The made-up value with the line it was on, and how much of it was visible (all of it, a few characters, for a moment).
+      placeholder: "IBAN: IT00 X000 0000 0000 0000 0000 000, last group visible while selected"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: IVRed version
+      placeholder: "v3.0.0"
+  - type: checkboxes
+    id: fake
+    attributes:
+      label: Fake data
+      options:
+        - label: The example contains only made-up values, no real person's or company's data and no real keys.
+          required: true

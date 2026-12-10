@@ -54,13 +54,14 @@ body:
         - PDF text
         - Image or scanned page (OCR)
         - Pasted text
+        - Live mode (a shared window)
     validations:
       required: true
   - type: input
     id: version
     attributes:
       label: IVRed version
-      placeholder: "v2.2.0-rc1"
+      placeholder: "v3.0.0"
   - type: checkboxes
     id: fake
     attributes:

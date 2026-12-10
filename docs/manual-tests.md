@@ -65,3 +65,11 @@ tick them when done.
 - [ ] 04_my_info.pdf with the single My info entry "Giulia", Hide length
       off and on: "Giuliana" on the near-miss line isn't marked, and no
       box leaves part of a word readable ("Fe|rraresi").
+- [ ] Live mode on Notepad, Edge and a terminal (tools/live_apps.ps1
+      opens them with fake data): put the caret inside and next to each
+      value, and type a little: nothing readable in the mirror, boxes
+      don't flicker.
+- [ ] Live mode on a window left still for a minute: CPU use drops
+      (Task Manager) and the mirror stays up.
+- [ ] `gh attestation verify ivred-v3.0.0-rc2-windows-x64.zip -R
+      ativybrooks/ivred` passes on the downloaded zip.

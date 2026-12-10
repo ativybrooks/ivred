@@ -132,3 +132,30 @@ IBAN line selected) is covered whole, as checked with
 `examples/live_window.rs`. The cost: frames take about twice as long (two
 readings), and boxes are wider (a box takes its whole token; on a
 selection, the whole selected run).
+
+## rc2: caret, real apps and the window's own text
+
+The rc1 manual test also leaked with the caret on a value (Notepad, dark
+theme, IBAN split at "1|010") and in Edge's Consolas text box (slashed
+zeros read as `e`, `ø`). The fixes are logged in docs/decisions.md
+("v3.0 rc2"). The window's own text (UI Automation) is now read besides
+OCR, never instead of it.
+
+`examples/live_apps.rs` drives the real apps (`tools/live_apps.ps1` opens
+them): for each of the 8 made-up values, caret before, inside and after
+it, whole, partial and cross-line selections, three frames a caret blink
+apart. The truth is the app's own report of where each value is.
+
+| App (dark theme) | Mode | Frames | Values on screen | Visible in the mirror | Time per frame p50 |
+|---|---|---:|---:|---:|---:|
+| Notepad | OCR + window text | 168 | 1 344 | 0 | 392 ms |
+| Notepad | OCR only | 168 | 1 344 | 0 | 258 ms |
+| Edge, text box | OCR + window text | 168 | 1 344 | 0 | 243 ms |
+| Edge, text box | OCR only | 168 | 1 344 | 0 | 191 ms |
+| Console | OCR + window text | 168 | 1 344 | 0 | 111 ms |
+| Console | OCR only | 168 | 1 344 | 0 | 98 ms |
+
+Notepad and Edge in the light theme: 0 visible in 1 344 per mode too.
+OCR alone already holds on these apps; the window's text is a second
+source for apps and fonts where it doesn't, at a cost of 50-130 ms per
+frame on Notepad and Edge. A still window isn't read again.

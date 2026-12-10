@@ -4,7 +4,7 @@
 
 # IVRed
 
-**Find and black out sensitive data in screenshots, PDFs and text files, offline.**
+**Find and black out sensitive data in screenshots, PDFs, text files and shared windows, offline.**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/ativybrooks/ivred/ci.yml?branch=master&label=CI)](https://github.com/ativybrooks/ivred/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/ativybrooks/ivred?label=release)](https://github.com/ativybrooks/ivred/releases/latest)
@@ -61,13 +61,13 @@ Nothing leaves your computer. No account, no internet, no tracking.
 <td valign="top"><b>Your details, locked</b><br>My info is encrypted for your Windows user and, if you like, with a password of its own, asked for only when it is needed.</td>
 </tr>
 <tr>
-<td colspan="3" valign="top"><b>Live mode</b><br>Share a window in a call without its secrets: IVRed shows a copy of it, a few times a second, with what it finds blacked out. Share the "IVRed Live" window instead of the original; if IVRed can't read the window, the copy shows nothing. <a href="#live-mode">How it works</a>.</td>
+<td colspan="3" valign="top"><b>Live mode</b><br>Share a window in a call without its secrets: IVRed shows a copy of it with what it finds blacked out, also under a selection or the caret. Share the "IVRed Live" window instead of the original; if IVRed can't read the window, the copy shows nothing. <a href="#live-mode">Live mode</a>.</td>
 </tr>
 </table>
 
 ## Quick start
 
-1. **Download** `ivred-vX.Y.Z-windows-x64.zip` from the [latest release](https://github.com/ativybrooks/ivred/releases/latest), [check it](#download-and-verify), extract it anywhere and run `ivred.exe`. Nothing to install. Keep `pdfium.dll` next to `ivred.exe`: without it PDFs are switched off.
+1. **Download** `ivred-vX.Y.Z-windows-x64.zip` from the [latest release](https://github.com/ativybrooks/ivred/releases/latest), [check it](#verify-your-download), extract it anywhere and run `ivred.exe`. Nothing to install. Keep `pdfium.dll` next to `ivred.exe`: without it PDFs are switched off.
 2. **Open, drop or paste** (Ctrl+V) a screenshot, a PDF or a text file.
 3. **Review** the Marks list, then **Export** (Ctrl+S) a blacked-out copy or **Copy** (Ctrl+C) it.
 
@@ -88,6 +88,43 @@ and export** to cover them all.
     <img src="docs/screenshots/image-light.png" width="900" alt="The IVRed window with a support ticket: the counts band above the page, eight values blacked out on the page and the Marks list on the right">
   </picture>
 </p>
+
+## Live mode
+
+Share one window in Teams, Zoom or Meet without its secrets.
+
+1. Click **Live**, pick the window and click **Start**. (My info must be
+   unlocked, so your own details are hidden too.)
+2. A second window, **IVRed Live: <title>**, shows that window with every
+   value IVRed finds blacked out.
+3. In the call, share **IVRed Live**, not the original window or your whole
+   screen.
+
+How it stays safe:
+
+- **Nothing is shown before it is checked.** Each frame is read, checked
+  with all your enabled rules and My info, and only then shown.
+- **Two sources of text.** Windows OCR reads the pixels twice (once as
+  they are, once with selections flattened and carets removed), and, where
+  the app reports it (Notepad, browsers, terminals), the window's own text
+  through UI Automation says exactly where each value is.
+- **Whole values.** Boxes cover the whole token and the whole line height,
+  and stay put while the pixels under them don't change.
+- **Fails closed.** If the window closes, is minimised or can't be read,
+  the copy shows "Paused" and nothing of the window.
+- **Quiet when nothing moves.** A window that doesn't change is not read
+  again, so IVRed uses little CPU while you talk.
+
+> [!WARNING]
+> **Live mode is a fast single look, not the full check files get.** It runs
+> one quick OCR pass per frame with no review step, so a value OCR misreads,
+> in an app that doesn't report its text, can still appear. Look at the
+> IVRed Live window before you share it, and don't share secrets you can
+> avoid showing. To send a file, use Export: it reads with every OCR pass
+> and both engines, and re-checks the output before saving it.
+
+Measured on fake data (Notepad, Edge, the console; light and dark; caret
+and selections on every value), see [docs/live-mode.md](docs/live-mode.md).
 
 ## Keyboard shortcuts
 
@@ -116,6 +153,8 @@ Press **F1** (or **?**) in IVRed to see them all.
 | Escape | Close a dialog |
 
 ## Privacy
+
+Short version in [PRIVACY.md](PRIVACY.md).
 
 - **Fully offline.** No networking code at all: networking, TLS, DNS,
   telemetry and auto-update crates are banned at build time with
@@ -177,7 +216,7 @@ is needed to check it (a random salt and the Argon2id settings), and
 whether a password is set is read from that file, not from
 `settings.txt`.
 
-## Download and verify
+## Verify your download
 
 Each release is one zip, `ivred-vX.Y.Z-windows-x64.zip`, with a folder
 holding:
@@ -200,36 +239,25 @@ This prints `True` when the zip is intact. To compare by eye instead, run
 `certutil -hashfile <file> SHA256` in a Command Prompt and check it against
 the hash in the `.sha256` file. If they differ, delete the zip.
 
+**Check where it was built** (from v3.0.0-rc2). Every release zip has a
+build-provenance attestation, made by GitHub while the release workflow
+built it. With the [GitHub CLI](https://cli.github.com):
+
+```
+gh attestation verify ivred-vX.Y.Z-windows-x64.zip --repo ativybrooks/ivred
+```
+
+It succeeds only for a zip built by this repository's
+[release workflow](.github/workflows/release.yml), and names the commit.
+See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
+
 **SmartScreen warning.** The exe is not code-signed (signing certificates
 cost money and this is a free project), so the first time you run it Windows
 may show *"Windows protected your PC"*. Click **More info → Run anyway**,
-but only after checking the zip's checksum, so you know it is exactly what
+but only after checking the zip as above, so you know it is exactly what
 this repository's release workflow built.
 
 ## Details
-
-<details>
-<summary><b>Live mode</b></summary>
-
-<br>
-
-<a id="live-mode"></a>Click **Live**, pick a window and click **Start**. A
-second window, "IVRed Live: <title>", shows the chosen window with every
-value IVRed finds (and every area it can't read) blacked out. In Teams,
-Zoom or Meet, share that window, not the original or your whole screen.
-
-- Each frame is read with one Windows OCR pass and checked with all your
-  enabled rules and My info, and only then shown: a value found in a frame
-  is boxed in that very frame, never a frame later.
-- If the window is closed, minimised or can't be captured, or OCR fails,
-  the copy shows "Paused" and nothing of the window.
-- It is as good as one OCR pass: a value OCR misreads is not found, and
-  there is no review step. Look at the copy before you share it.
-- A full-HD window is refreshed about 7 times a second on a laptop;
-  details and measurements in [docs/live-mode.md](docs/live-mode.md).
-- My info must be unlocked to start, so your own details are hidden too.
-
-</details>
 
 <details>
 <summary><b>What it detects</b> (13 categories)</summary>
@@ -570,7 +598,7 @@ others; treat these numbers as a regression baseline, not a guarantee.
 - **Windows remembers dialog folders.** The Open/Save dialogs may remember
   the last folder used (a Windows feature outside IVRed's control).
 - **Unsigned exe.** Windows SmartScreen warns on first run; see
-  [Download and verify](#download-and-verify).
+  [Verify your download](#verify-your-download).
 - **Windows only** for now (OCR, dialogs, clipboard and capture protection use
   Windows APIs behind a small platform layer).
 
@@ -731,14 +759,14 @@ with capture protection off. Release builds do not contain this check.
   skips; phone and card rules that leave receipt numbers alone; seed
   phrases, passwords in URLs, more API keys, MRZ lines, EU ID numbers, BIC
   codes, dates of birth and plates
-- [ ] **v3.0:** Live mode: a redacted mirror of one window to share in
-  video calls
+- [x] **v3.0:** Live mode: a redacted mirror of one window to share in
+  video calls, reading the window's own text where the app reports it;
+  Hide length that never cuts a word; My info names matched as whole words
 - [ ] **v3.1:** snip-and-redact hotkey; watched folder with automatic
   redaction (originals kept in an encrypted holding folder for 7 days);
   command line and a git pre-commit hook
-- [ ] **v4:** optional local AI detection of names and addresses, through
-  a model running on your own PC (localhost only, off by default); faces
-  and QR codes
+- [ ] **v4:** optional local AI detection of names and addresses, with a
+  model running on your own PC (localhost only, off by default); faces and QR codes
 - [ ] **v5:** audio and video; Linux and macOS
 - [ ] **Later, not yet scheduled:** PDF export that keeps the text selectable (needs its own
   PDF content editor; see [docs/pdf-export.md](docs/pdf-export.md)); DOCX
