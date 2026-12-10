@@ -12,7 +12,7 @@ fn main() {
         ivred::platform::list_windows().into_iter().find(|(_, t)| t.contains(&title)).expect("no such window");
     let img = ivred::platform::capture_window(id).expect("captured");
     let t0 = std::time::Instant::now();
-    let page = ivred::platform::ocr_with(&img, ivred::ocr::Passes::One).expect("OCR language installed");
+    let page = ivred::live::ocr_frame(&img).expect("OCR language installed");
     let registry = ivred::detect::Registry::with_default_rules();
     let frame = ivred::live::redact_frame(&img, &page, &registry, &|_| true);
     println!("{name}: {}x{}, {} ms", img.width, img.height, t0.elapsed().as_millis());

@@ -20,12 +20,154 @@ use zeroize::Zeroizing;
 const PAD: f32 = 3.0;
 /// Unread areas reach read words up to this many text heights away.
 const GAP_REACH: f32 = 6.0;
+/// A gap this wide (in text heights) ends a token: about a space.
+const WORD_GAP: f32 = 0.3;
 /// Failed captures in a row before the mirror pauses.
 const PAUSE_AFTER: u32 = 3;
 /// At least this long between frames (at most ~7 per second): enough for
 /// reading along, and
 /// leaves the CPU to the call.
 const MIN_FRAME_TIME: Duration = Duration::from_millis(150);
+
+/// Plain background runs are at least this long (px). Shorter runs of one
+/// colour may be glyph strokes (an underscore is about 10 px at 20 px text).
+const BG_RUN: usize = 16;
+/// Colours this close (sum of RGB differences) are one background.
+const BG_TOLERANCE: i32 = 24;
+/// Distance from the background at which a pixel is full ink.
+const FULL_INK: i32 = 150;
+
+/// Reads a captured frame: one OCR pass on it as it is and one on its
+/// [`flatten`]ed copy. Each reading catches values the other misreads
+/// (selected text split at the selection's edge in one, dots dropped from
+/// remapped text in the other); detection runs on both. Unread areas are
+/// looked for on the flattened copy, which shows text inside bands. A word
+/// with a digit or '@' that the two readings read differently is OCR
+/// unsure of a value: it counts as unread (blacked out), and so does any
+/// such word on a selection or other band, where OCR misreads most.
+pub fn ocr_frame(img: &Rgba) -> Result<OcrPage, OcrError> {
+    use crate::ocr::{Passes, merge_lines, unread_regions};
+    let (flat, banded) = flatten_marked(img);
+    let plain = crate::platform::ocr_with(img, Passes::One)?;
+    let remapped = crate::platform::ocr_with(&flat, Passes::One)?;
+    let mut lines = plain.lines.clone();
+    merge_lines(&mut lines, remapped.lines.clone());
+    let read: Vec<PixelRect> = plain.lines.iter().chain(&remapped.lines).flatten().map(|w| w.rect).collect();
+    let mut unread = unread_regions(&flat, &read);
+    unread.extend(disagreements(&plain.lines, &remapped.lines));
+    unread.extend(banded_values(&banded, img.width as usize, plain.lines.iter().chain(&remapped.lines).flatten()));
+    Ok(OcrPage { language: plain.language, lines, passes: vec![plain.lines, remapped.lines], unread })
+}
+
+/// Boxes of words that the two readings put on the same spot with different
+/// text, when either holds a digit or '@' (the stuff of values).
+fn disagreements(a: &[Vec<OcrWord>], b: &[Vec<OcrWord>]) -> Vec<PixelRect> {
+    let valuable = |t: &str| t.contains(|c: char| c.is_ascii_digit() || c == '@');
+    let mut out = Vec::new();
+    for wa in a.iter().flatten() {
+        for wb in b.iter().flatten() {
+            if crate::ocr::same_spot(&wa.rect, &wb.rect)
+                && wa.text != wb.text
+                && (valuable(&wa.text) || valuable(&wb.text))
+            {
+                out.push(wa.rect.union(&wb.rect));
+            }
+        }
+    }
+    out
+}
+
+/// Boxes of words with a digit or '@' whose middle row lies mostly on a band
+/// (`banded`: pixels on another background than the page's).
+fn banded_values<'a>(banded: &[bool], width: usize, words: impl Iterator<Item = &'a OcrWord>) -> Vec<PixelRect> {
+    let valuable = |t: &str| t.contains(|c: char| c.is_ascii_digit() || c == '@');
+    let height = banded.len() / width.max(1);
+    words
+        .filter(|w| valuable(&w.text))
+        .filter(|w| {
+            let y = ((w.rect.y + w.rect.h / 2.0) as usize).min(height.saturating_sub(1));
+            let xs = (w.rect.x.max(0.0) as usize).min(width)..(w.rect.right().max(0.0) as usize).min(width);
+            let n = xs.len();
+            n > 0 && xs.filter(|&x| banded[y * width + x]).count() * 2 > n
+        })
+        .map(|w| w.rect)
+        .collect()
+}
+
+/// Copy of a screen capture with every area on another background than the
+/// page's (a selection band, a coloured bar) redrawn as dark text on the
+/// page's background. A pixel's background is the colour of the nearest
+/// plain run (one colour, at least [`BG_RUN`] wide) above or below it in
+/// its column; the page's is the commonest. Pixels on the page's own
+/// background are left as they are (OCR reads plain text best untouched).
+/// So OCR doesn't split a word where a selection starts, and the
+/// unread-area check sees text inside the band.
+pub fn flatten(img: &Rgba) -> Rgba {
+    flatten_marked(img).0
+}
+
+/// [`flatten`], plus which pixels sit on another background than the page's.
+fn flatten_marked(img: &Rgba) -> (Rgba, Vec<bool>) {
+    let (w, h) = (img.width as usize, img.height as usize);
+    let px = img.pixels.as_chunks::<4>().0;
+    let dist = |a: &[u8; 4], b: &[u8; 4]| (0..3).map(|i| (i32::from(a[i]) - i32::from(b[i])).abs()).sum::<i32>();
+    // Pixels in plain runs, per row.
+    let mut plain = vec![false; w * h];
+    for y in 0..h {
+        let row = y * w;
+        let mut start = 0;
+        for x in 1..=w {
+            if x == w || dist(&px[row + x], &px[row + start]) > BG_TOLERANCE {
+                if x - start >= BG_RUN {
+                    plain[row + start..row + x].fill(true);
+                }
+                start = x;
+            }
+        }
+    }
+    let mut counts = std::collections::HashMap::new();
+    for (p, _) in px.iter().zip(&plain).filter(|(_, p)| **p) {
+        *counts.entry(*p).or_insert(0usize) += 1;
+    }
+    let page = counts.into_iter().max_by_key(|(_, n)| *n).map_or([255, 255, 255, 255], |(c, _)| c);
+    let page_lum = (u32::from(page[0]) * 299 + u32::from(page[1]) * 587 + u32::from(page[2]) * 114) / 1000;
+    // Ink is dark on a light page, light on a dark one.
+    let ink = if page_lum > 127 { [0u8, 0, 0, 255] } else { [255u8, 255, 255, 255] };
+    let mut out = img.pixels.clone();
+    let mut banded = vec![false; w * h];
+    // Nearest plain pixel in each column, looking up and down.
+    for x in 0..w {
+        let mut up: Vec<Option<usize>> = vec![None; h];
+        let mut last = None;
+        for y in 0..h {
+            if plain[y * w + x] {
+                last = Some(y);
+            }
+            up[y] = last;
+        }
+        let mut down = None;
+        for y in (0..h).rev() {
+            if plain[y * w + x] {
+                down = Some(y);
+            }
+            let near = match (up[y], down) {
+                (Some(u), Some(d)) => Some(if y - u <= d - y { u } else { d }),
+                (u, d) => u.or(d),
+            };
+            let bg = near.map_or(&page, |n| &px[n * w + x]);
+            if dist(bg, &page) <= BG_TOLERANCE {
+                continue;
+            }
+            banded[y * w + x] = true;
+            let t = (dist(&px[y * w + x], bg) * 255 / FULL_INK).min(255);
+            let i = (y * w + x) * 4;
+            for c in 0..3 {
+                out[i + c] = ((i32::from(page[c]) * (255 - t) + i32::from(ink[c]) * t) / 255) as u8;
+            }
+        }
+    }
+    (Rgba { width: img.width, height: img.height, pixels: out }, banded)
+}
 
 /// A redacted frame, ready to show.
 pub struct Frame {
@@ -55,6 +197,8 @@ pub fn redact_frame(img: &Rgba, page: &OcrPage, registry: &Registry, enabled: &d
             boxes.extend(text.boxes_for(&m.range));
         }
     }
+    // Every box covers its whole token on the image, whatever OCR's split.
+    let boxes: Vec<PixelRect> = boxes.into_iter().map(|b| widen_token(img, b)).collect();
     let mut image = Rgba { width: img.width, height: img.height, pixels: img.pixels.clone() };
     for b in &boxes {
         black_out(&mut image, b);
@@ -93,6 +237,60 @@ fn widen_unread(unread: PixelRect, lines: &[Vec<OcrWord>]) -> PixelRect {
             None => return r,
         }
     }
+}
+
+/// Grows a box sideways over the rest of its token on the image itself: ink
+/// (anything unlike the row's commonest colour) with no gap as wide as a
+/// space. OCR can split a token where a selection starts and match only
+/// part of it; the pixels don't. On a selection band the band itself is
+/// unlike the row, so a box there grows over the whole selected run.
+fn widen_token(img: &Rgba, b: PixelRect) -> PixelRect {
+    let (w, h) = (img.width as usize, img.height as usize);
+    // The middle of the text, away from underlines and table borders.
+    let y0 = ((b.y + b.h * 0.2).max(0.0) as usize).min(h);
+    let y1 = ((b.bottom() - b.h * 0.2).max(0.0) as usize).min(h);
+    if y1 <= y0 || w == 0 {
+        return b;
+    }
+    let px = img.pixels.as_chunks::<4>().0;
+    let mut counts = std::collections::HashMap::new();
+    for y in y0..y1 {
+        for p in &px[y * w..(y + 1) * w] {
+            *counts.entry(*p).or_insert(0usize) += 1;
+        }
+    }
+    let bg = counts.into_iter().max_by_key(|(_, n)| *n).map_or([255; 4], |(c, _)| c);
+    let ink = |x: usize| {
+        (y0..y1).any(|y| (0..3).map(|i| (i32::from(px[y * w + x][i]) - i32::from(bg[i])).abs()).sum::<i32>() > 120)
+    };
+    let gap = (b.h * WORD_GAP).max(2.0) as usize;
+    let (mut left, mut right) = ((b.x.max(0.0) as usize).min(w), (b.right().max(0.0) as usize).min(w));
+    let mut blank = 0;
+    let start = right;
+    for x in start..w {
+        if ink(x) {
+            right = x + 1;
+            blank = 0;
+        } else {
+            blank += 1;
+            if blank > gap {
+                break;
+            }
+        }
+    }
+    blank = 0;
+    for x in (0..left).rev() {
+        if ink(x) {
+            left = x;
+            blank = 0;
+        } else {
+            blank += 1;
+            if blank > gap {
+                break;
+            }
+        }
+    }
+    PixelRect::new(left as f32, b.y, (right - left) as f32, b.h)
 }
 
 fn black_out(img: &mut Rgba, b: &PixelRect) {
@@ -179,6 +377,70 @@ pub fn blank(width: u32, height: u32) -> Rgba {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_box_grows_over_the_rest_of_its_token() {
+        // Light ink on black from x 10 to 70 (a token, 1 px gaps), a space,
+        // then another word at 80..100.
+        let mut img = blank(120, 20);
+        let px = img.pixels.as_chunks_mut::<4>().0;
+        for y in 4..16 {
+            for x in (10..70).chain(80..100) {
+                if x % 4 != 0 {
+                    px[y * 120 + x] = [255, 255, 255, 255];
+                }
+            }
+        }
+        let b = widen_token(&img, PixelRect::new(30.0, 2.0, 20.0, 16.0));
+        assert_eq!((b.x, b.right()), (10.0, 70.0));
+    }
+
+    #[test]
+    fn values_on_a_selection_band_are_unread() {
+        let w = |t: &str, x: f32| OcrWord { text: Zeroizing::new(t.into()), rect: PixelRect::new(x, 0.0, 10.0, 10.0) };
+        let mut banded = vec![false; 40 * 10];
+        for y in 0..10 {
+            banded[y * 40 + 20..y * 40 + 40].fill(true);
+        }
+        let words = [w("IBAN:", 0.0), w("IT6€", 20.0), w("ok", 30.0)];
+        let b = banded_values(&banded, 40, words.iter());
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].x, 20.0);
+    }
+
+    #[test]
+    fn readings_that_disagree_on_a_value_are_unread() {
+        let w = |t: &str, x: f32| OcrWord { text: Zeroizing::new(t.into()), rect: PixelRect::new(x, 0.0, 60.0, 20.0) };
+        let a = vec![vec![w("Server:", 0.0), w("192.168.1020", 70.0), w("ok", 140.0)]];
+        let b = vec![vec![w("Server:", 0.0), w("19216810.20", 70.0), w("o", 140.0)]];
+        let d = disagreements(&a, &b);
+        assert_eq!(d.len(), 1, "only the value, not ordinary words");
+        assert_eq!(d[0].x, 70.0);
+    }
+
+    #[test]
+    fn selected_text_flattens_like_plain_text() {
+        // Left: dark text on white. Right: white text on a blue selection band.
+        let (w, h) = (120u32, 20u32);
+        let mut img = blank(w, h);
+        let px = img.pixels.as_chunks_mut::<4>().0;
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                px[y * w as usize + x] = if x >= 80 { [0, 120, 215, 255] } else { [255, 255, 255, 255] };
+            }
+        }
+        let stem = |x: usize| (6..14).map(move |y| y * w as usize + x);
+        for i in stem(10).chain(stem(11)) {
+            px[i] = [20, 60, 120, 255];
+        }
+        for i in stem(100).chain(stem(101)) {
+            px[i] = [255, 255, 255, 255];
+        }
+        let out = flatten(&img);
+        let at = |x: usize, y: usize| out.pixels[(y * w as usize + x) * 4];
+        assert!(at(10, 8) < 60 && at(100, 8) < 60, "both strokes are ink");
+        assert!(at(30, 8) == 255 && at(90, 8) == 255 && at(90, 2) == 255, "both backgrounds are white");
+    }
+
     use super::*;
     use crate::ocr::OcrWord;
 

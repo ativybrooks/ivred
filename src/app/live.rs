@@ -39,12 +39,7 @@ impl IvredApp {
     fn start_live(&mut self, id: WindowId, title: String) {
         let enabled = self.enabled.iter().filter(|(_, on)| **on).map(|(id, _)| id.to_string()).collect();
         let registry = ivred::detect::Registry::with_my_info(&self.my_info);
-        let session = Session::start(
-            move || platform::capture_window(id),
-            |img| platform::ocr_with(img, ivred::ocr::Passes::One),
-            registry,
-            enabled,
-        );
+        let session = Session::start(move || platform::capture_window(id), ivred::live::ocr_frame, registry, enabled);
         self.live = Some(Live { session, title, texture: None, shown: None });
     }
 

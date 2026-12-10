@@ -13,7 +13,10 @@
 //!   missed  = a secret fully visible but not detected (recall, as in files)
 //! and reports latency (capture to mirror) and throughput.
 //!
-//!   cargo run --release --example live_spike -- [seconds] [one|full]
+//!   cargo run --release --example live_spike -- [seconds] [one|full] [select]
+//!
+//! `select` also draws a moving text selection (the system highlight
+//! colours, starting and ending mid-line, as a mouse drag does).
 
 #[cfg(windows)]
 fn main() {
@@ -50,6 +53,21 @@ mod spike {
     /// The scroll offset of the frame last drawn.
     static PAINTED: AtomicI32 = AtomicI32::new(-1);
     static SOURCE: AtomicIsize = AtomicIsize::new(0);
+    static SELECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// The selection at scroll offset `off`: (first line, first char, last line, end char).
+    fn selection(off: i32, lines: &[(String, Option<std::ops::Range<usize>>)]) -> (usize, usize, usize, usize) {
+        let k = (off / 48) as usize; // a new selection every 8 ticks
+        let first = (k * 7) % lines.len();
+        let last = (first + k % 3) % lines.len();
+        let a = (k * 13) % lines[first].0.len();
+        let b = if first == last {
+            a + 1 + (k * 5) % (lines[last].0.len() - a)
+        } else {
+            1 + (k * 11) % lines[last].0.len()
+        };
+        (first, a, last, b)
+    }
 
     /// The test window's lines: (text, secret part as a byte range of it).
     fn lines() -> Vec<(String, Option<std::ops::Range<usize>>)> {
@@ -124,11 +142,41 @@ mod spike {
                     let off = OFFSET.load(Ordering::SeqCst);
                     let all = lines();
                     let total = all.len() as i32 * LINE;
+                    let sel = SELECT.load(Ordering::SeqCst).then(|| selection(off, &all));
                     for (i, (text, _)) in all.iter().enumerate() {
                         let y = (i as i32 * LINE - off).rem_euclid(total) - LINE;
                         if (-LINE..H).contains(&y) {
                             let t = wide(text);
                             let _ = TextOutW(dc, 20, y, &t);
+                            let Some((first, a, last, b)) = sel else { continue };
+                            let inside =
+                                if first <= last { (first..=last).contains(&i) } else { i >= first || i <= last };
+                            if !inside {
+                                continue;
+                            }
+                            let x_of = |n: usize| {
+                                let mut size = windows::Win32::Foundation::SIZE::default();
+                                let _ = GetTextExtentPoint32W(dc, &t[..n], &mut size);
+                                20 + size.cx
+                            };
+                            let from = if i == first { x_of(a) } else { 20 };
+                            let to = if i == last { x_of(b.min(t.len())) } else { x_of(t.len()) + 8 };
+                            let r =
+                                windows::Win32::Foundation::RECT { left: from, top: y, right: to, bottom: y + LINE };
+                            FillRect(dc, &r, GetSysColorBrush(COLOR_HIGHLIGHT));
+                            SetBkMode(dc, TRANSPARENT);
+                            SetTextColor(dc, windows::Win32::Foundation::COLORREF(GetSysColor(COLOR_HIGHLIGHTTEXT)));
+                            let _ = ExtTextOutW(
+                                dc,
+                                20,
+                                y,
+                                ETO_CLIPPED,
+                                Some(&r),
+                                windows::core::PCWSTR(t.as_ptr()),
+                                t.len() as u32,
+                                None,
+                            );
+                            SetTextColor(dc, windows::Win32::Foundation::COLORREF(0x0078_3C14));
                         }
                     }
                     SelectObject(dc, old);
@@ -239,15 +287,21 @@ mod spike {
         }
     }
 
-    /// Share of the text's ink (dark pixels of the source in `r`, a few
-    /// pixels around it) that the mirror still shows.
+    /// Share of the text's ink (pixels in `r`, a few pixels around it,
+    /// that differ from both backgrounds) that the mirror still shows.
+    /// Selected text is light on the highlight colour, so ink is anything
+    /// that is neither the window colour nor the highlight colour.
     fn visible_ink(source: &Rgba, mirror: &Rgba, r: &PixelRect) -> f32 {
+        let rgb = |c: u32| [(c & 0xff) as i32, ((c >> 8) & 0xff) as i32, ((c >> 16) & 0xff) as i32];
+        let (window, highlight) = unsafe { (rgb(GetSysColor(COLOR_WINDOW)), rgb(GetSysColor(COLOR_HIGHLIGHT))) };
+        let far = |p: &[u8], c: [i32; 3]| p.iter().zip(c).map(|(&v, c)| (i32::from(v) - c).abs()).sum::<i32>() > 150;
         let (mut ink, mut shown) = (0u32, 0u32);
         let ys = (r.y - 4.0).max(0.0) as u32..((r.bottom() + 6.0) as u32).min(source.height);
         for y in ys {
             for x in (r.x - 2.0).max(0.0) as u32..((r.right() + 2.0) as u32).min(source.width) {
                 let i = ((y * source.width + x) * 4) as usize;
-                if source.pixels[i..i + 3].iter().map(|&v| u32::from(v)).sum::<u32>() < 3 * 110 {
+                let p = &source.pixels[i..i + 3];
+                if far(p, window) && far(p, highlight) {
                     ink += 1;
                     shown += u32::from(mirror.pixels[i..i + 3] != [0, 0, 0]);
                 }
@@ -262,6 +316,7 @@ mod spike {
             Some("full") => Passes::Full,
             _ => Passes::One,
         };
+        SELECT.store(std::env::args().nth(3).as_deref() == Some("select"), Ordering::SeqCst);
         std::thread::spawn(source_window);
         while SOURCE.load(Ordering::SeqCst) == 0 {
             std::thread::sleep(Duration::from_millis(20));
@@ -271,6 +326,7 @@ mod spike {
         let registry = Registry::with_default_rules();
 
         let (mut frames, mut torn, mut leaked, mut missed, mut seen, mut dumps, mut failed) = (0, 0, 0, 0, 0, 0, 0);
+        let mut shown = 0; // values with ink visible in the mirror, detected or not
         let mut latency = Vec::new();
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(secs) {
@@ -282,7 +338,11 @@ mod spike {
                 continue;
             };
             let after = PAINTED.load(Ordering::SeqCst);
-            let page = ivred::platform::ocr_with(&img, passes).expect("OCR language installed");
+            let page = match passes {
+                Passes::One => ivred::live::ocr_frame(&img),
+                _ => ivred::platform::ocr_with(&img, passes),
+            }
+            .expect("OCR language installed");
             let f = ivred::live::redact_frame(&img, &page, &registry, &|_| true);
             let (mirror, boxes) = (f.image, f.boxes);
             // The mirror would show `mirror` now, and only now.
@@ -297,13 +357,15 @@ mod spike {
                 seen += 1;
                 let detected =
                     boxes.iter().any(|b| b.x < r.right() && r.x < b.right() && b.y < r.bottom() && r.y < b.bottom());
+                let visible = visible_ink(&img, &mirror, &r) > 0.02;
+                shown += i32::from(visible);
                 // A detected value with more than a speck of its ink still shown.
-                if detected && visible_ink(&img, &mirror, &r) > 0.02 {
+                if detected && visible {
                     leaked += 1;
                     bad.push(format!("leaked {value}"));
                 } else if !detected {
                     missed += 1;
-                    bad.push(format!("missed {value}"));
+                    bad.push(format!("missed {value}{}", if visible { " (shown)" } else { "" }));
                 }
             }
             // LIVE_SPIKE_DUMP=dir: the first frames with a problem, as seen in the mirror.
@@ -314,9 +376,17 @@ mod spike {
                 dumps += 1;
                 println!("frame {frames}: {}", bad.join(", "));
                 println!("  unread {:?}", page.unread);
+                if let Ok(word) = std::env::var("LIVE_SPIKE_SHOW") {
+                    let text = ivred::ocr::OcrText::new(&page.lines);
+                    text.text.lines().filter(|l| l.contains(&word)).for_each(|l| println!("  read {l:?}"));
+                }
                 image::RgbaImage::from_raw(W as u32, H as u32, img.pixels.to_vec())
                     .expect("size")
                     .save(format!("{dir}/source{frames}.png"))
+                    .expect("saved");
+                image::RgbaImage::from_raw(W as u32, H as u32, ivred::live::flatten(&img).pixels.to_vec())
+                    .expect("size")
+                    .save(format!("{dir}/flat{frames}.png"))
                     .expect("saved");
                 for lines in std::iter::once(&page.lines).chain(&page.passes) {
                     let text = ivred::ocr::OcrText::new(lines);
@@ -338,5 +408,6 @@ mod spike {
         println!("latency ms: p50 {:.0}  p95 {:.0}  max {:.0}", pct(0.5), pct(0.95), pct(1.0));
         println!("checked frames: {} (torn: {torn}, capture failed: {failed})", frames - torn - failed);
         println!("secrets on screen: {seen}  leaked: {leaked}  missed (not detected): {missed}");
+        println!("visible in the mirror (detected or not): {shown}");
     }
 }
