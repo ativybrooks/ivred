@@ -53,3 +53,15 @@ tick them when done.
       mirror stops Live).
 - [ ] The Notepad tab "live_fake.txt" (made-up data, used for testing
       Live mode) can be closed without saving.
+
+## v3.0.0-rc2
+
+- [ ] Live mode with text selected in the shared window (drag over a
+      value, over part of it, over the line next to it; light and dark
+      themes; a browser's selection colour too): nothing readable in the
+      mirror. Boxes are wider than in rc1 by design.
+- [ ] Live mode frame rate with two OCR readings (about 7 a second here,
+      137 ms each): still fine to share?
+- [ ] 04_my_info.pdf with the single My info entry "Giulia", Hide length
+      off and on: "Giuliana" on the near-miss line isn't marked, and no
+      box leaves part of a word readable ("Fe|rraresi").

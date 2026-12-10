@@ -10,7 +10,9 @@ A worker thread, a few times a second:
 1. captures the chosen window's client area (`PrintWindow` with
    `PW_RENDERFULLCONTENT`: works when other windows cover it, including
    GPU-drawn browsers);
-2. reads it with one Windows OCR pass;
+2. reads it with Windows OCR twice: once as it is, once with every
+   selection or coloured band redrawn as plain text on the page's
+   background (since rc2, see below);
 3. runs every enabled rule (My info included) and blacks out every value
    found, every area that looks like text but was not read, and the
    numbers next to such an area;
@@ -86,3 +88,47 @@ were rerun with the v3 build (full OCR, both engines):
 
 No rule ticked anything new. (The two SROIE phone ticks are real numbers
 the labels miss; see docs/v2.2-detection.md.)
+
+## rc2: selected text (found in the rc1 manual test)
+
+In rc1, text selected in the shared window (white on a blue highlight)
+leaked. Without a selection every value was boxed; with one, values in or
+next to it often were not:
+
+- OCR splits a word where the selection starts (the colour changes), so
+  a token split in two no longer matches its rule
+  ("ghp_a1B2a1B2a1B" + "2a1B2...");
+- the unread-area check took the highlight band for a solid shape and
+  skipped it;
+- OCR misreads more inside the band (slashed zeros in Consolas read as
+  `e` or `€`, dots dropped from an IP address).
+
+Fixes, all fail closed:
+
+1. A second OCR reading of a copy where every area on another background
+   than the page's is redrawn as dark text on the page's background
+   (`live::flatten`). Detection runs on both readings; unread areas are
+   looked for on the copy, which shows text inside bands.
+2. A word holding a digit or '@' that the two readings read differently,
+   or that sits on a band, is blacked out as unread.
+3. Every box grows sideways over the rest of its token on the image
+   itself (up to a gap as wide as a space), so a value OCR split is
+   covered whole; on a band the band itself counts, so a box there covers
+   the whole selected run.
+
+The spike gained a `select` mode (a selection in the system highlight
+colours that moves every 0.8 s and starts and ends mid-line, as a drag
+does) and now counts every value with ink visible in the mirror, detected
+or not:
+
+| Run (1100 × 640) | Values on screen | Visible in the mirror | Time per frame p50 / p95 |
+|---|---:|---:|---:|
+| rc1, selection, 1 min | 5 749 | 138 | 60 / 81 ms |
+| rc2, selection, 5 min (~375 selections) | 13 547 | 0 | 137 / 145 ms |
+| rc2, no selection, 2 min | 5 479 | 0 | 136 / 143 ms |
+
+The real case from the manual test (Notepad, dark theme, Consolas, the
+IBAN line selected) is covered whole, as checked with
+`examples/live_window.rs`. The cost: frames take about twice as long (two
+readings), and boxes are wider (a box takes its whole token; on a
+selection, the whole selected run).
