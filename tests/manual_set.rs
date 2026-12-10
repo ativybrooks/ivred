@@ -4,6 +4,9 @@
 //! found. Run with default settings, as a new user would. Needs
 //! `vendor/pdfium` (run `tools/fetch_pdfium.ps1` once); the scanned page
 //! is skipped with a note where Windows has no OCR language.
+//!
+//! Every file is also checked with Hide length off and on: no burned box
+//! may end inside a word, and no My info mark may sit inside a longer word.
 
 mod ocr_skip;
 
@@ -105,7 +108,7 @@ struct Found {
 /// Opens a PDF the way the app does (pages analysed in order, each added
 /// as it arrives) with default settings. `None` when a page needs OCR and
 /// Windows has no OCR language.
-fn scan(path: &Path, my_info: &[Entry]) -> Option<(Vec<Found>, [usize; 4])> {
+fn scan(path: &Path, my_info: &[Entry]) -> Option<(Document, Vec<Found>, [usize; 4])> {
     let registry = Registry::with_my_info(my_info);
     let bytes = std::fs::read(path).unwrap();
     let pages = pdf::page_count(&bytes).unwrap();
@@ -135,7 +138,74 @@ fn scan(path: &Path, my_info: &[Entry]) -> Option<(Vec<Found>, [usize; 4])> {
         })
         .collect();
     let c = doc.counts();
-    Some((found, [c.redacted, c.visible, c.check, c.unread]))
+    let band = [c.redacted, c.visible, c.check, c.unread];
+    Some((doc, found, band))
+}
+
+/// The words of a page's text layer (runs of letters and digits) and their boxes.
+fn layer_words(doc: &Document, page: usize) -> Vec<(String, ivred::raster::PixelRect)> {
+    let Some(PageState::Done { layer, .. }) = doc.pdf().and_then(|p| p.pages.get(page)).map(|p| &p.state) else {
+        return Vec::new();
+    };
+    let mut words: Vec<(String, ivred::raster::PixelRect)> = Vec::new();
+    let mut prev_end = usize::MAX;
+    for (i, r) in &layer.chars {
+        let Some(c) = layer.text[*i..].chars().next() else { continue };
+        if !c.is_alphanumeric() {
+            prev_end = usize::MAX;
+            continue;
+        }
+        match words.last_mut() {
+            Some((w, b)) if prev_end == *i => {
+                w.push(c);
+                *b = b.union(r);
+            }
+            _ => words.push((c.to_string(), *r)),
+        }
+        prev_end = i + c.len_utf8();
+    }
+    words
+}
+
+/// Burned boxes ending inside a word, and My info marks inside a longer
+/// word, with Hide length `hide`.
+fn cut_words(doc: &Document, hide: bool) -> Vec<String> {
+    let mut problems = Vec::new();
+    let pages = doc.pdf().map_or(0, |p| p.pages.len());
+    for page in 0..pages {
+        let words = layer_words(doc, page);
+        for b in doc.redaction_boxes_on(page, hide) {
+            for (w, r) in &words {
+                let same_line = r.bottom().min(b.bottom()) - r.y.max(b.y) > 0.5 * r.h.min(b.h);
+                // The edge falls inside the word, past its first letter and before its last.
+                let inside = |x: f32| x > r.x + 1.0 && x < r.right() - 1.0;
+                if same_line && (inside(b.right()) || inside(b.x)) {
+                    problems.push(format!(
+                        "Hide length {}: a box cuts {w:?} on page {}",
+                        if hide { "on" } else { "off" },
+                        page + 1
+                    ));
+                }
+            }
+        }
+    }
+    for item in doc.items.iter().filter(|i| i.m.rule_id == "myinfo" && i.text_idx == 0) {
+        let Some(PageState::Done { layer, .. }) = doc.pdf().and_then(|p| p.pages.get(item.page)).map(|p| &p.state)
+        else {
+            continue;
+        };
+        let r = &item.m.range;
+        let letter = |c: Option<char>| c.is_some_and(char::is_alphabetic);
+        let before = layer.text[..r.start].chars().next_back();
+        let first = layer.text[r.start..].chars().next();
+        let last = layer.text[..r.end].chars().next_back();
+        let after = layer.text[r.end..].chars().next();
+        if letter(before) && letter(first) || letter(last) && letter(after) {
+            let word = layer.text[r.start..].split(|c: char| !c.is_alphanumeric()).next().unwrap_or("");
+            problems.push(format!("My info {:?} found inside {word:?}", doc.matched_str(item)));
+        }
+    }
+    problems
 }
 
 /// Every problem with one file, as lines for the failure message.
@@ -230,13 +300,40 @@ fn manual_set_finds_exactly_what_it_should() {
                 _ => None,
             })
             .collect();
-        let Some((found, band)) = scan(pdf, &my_info) else {
+        let Some((doc, found, band)) = scan(pdf, &my_info) else {
             ocr_skip::no_ocr_language(&format!("manual set, {name}"));
             continue;
         };
-        for p in check(&found, band, &truth) {
+        let problems =
+            check(&found, band, &truth).into_iter().chain([false, true].into_iter().flat_map(|h| cut_words(&doc, h)));
+        for p in problems {
             report.push(format!("{name}: {p}"));
         }
     }
     assert!(report.is_empty(), "manual set:\n{}", report.join("\n"));
+}
+
+/// 04_my_info.pdf with a single-word entry: "Giulia" is found in the user's
+/// own name, never inside "Giuliana" on the near-miss line, and with Hide
+/// length on its box takes all of "Ferraresi" or none of it.
+#[test]
+fn single_word_my_info_on_04() {
+    let dll = pdf::vendored_dll();
+    assert!(dll.is_file(), "{} missing: run tools/fetch_pdfium.ps1", dll.display());
+    pdf::init(Some(&dll)).expect("pdfium loads");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/manual-set/04_my_info.pdf");
+    let entry = Entry { label: Zeroizing::new(String::new()), value: Zeroizing::new("Giulia".into()) };
+    let (doc, found, _) = scan(&path, &[entry]).expect("a text PDF needs no OCR");
+    let mine: Vec<&str> = found.iter().filter(|f| f.rule == "myinfo").map(|f| f.value.as_str()).collect();
+    assert!(!mine.is_empty(), "Giulia is found");
+    assert!(mine.iter().all(|v| v.eq_ignore_ascii_case("giulia")), "only Giulia itself: {mine:?}");
+    let problems: Vec<String> = [false, true].into_iter().flat_map(|h| cut_words(&doc, h)).collect();
+    assert!(
+        problems.is_empty(),
+        "{}",
+        problems.join(
+            "
+"
+        )
+    );
 }

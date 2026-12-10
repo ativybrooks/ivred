@@ -381,12 +381,12 @@ mod tests {
     fn a_box_grows_over_the_rest_of_its_token() {
         // Light ink on black from x 10 to 70 (a token, 1 px gaps), a space,
         // then another word at 80..100.
-        let mut img = blank(120, 20);
+        let mut img = blank(200, 20);
         let px = img.pixels.as_chunks_mut::<4>().0;
         for y in 4..16 {
             for x in (10..70).chain(80..100) {
                 if x % 4 != 0 {
-                    px[y * 120 + x] = [255, 255, 255, 255];
+                    px[y * 200 + x] = [255, 255, 255, 255];
                 }
             }
         }
