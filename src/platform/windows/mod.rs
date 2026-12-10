@@ -8,6 +8,7 @@ mod keyboard;
 mod live;
 mod ocr;
 mod random;
+mod uia;
 
 pub use appearance::appearance;
 pub use capture::set_capture_protection;
@@ -19,3 +20,4 @@ pub use keyboard::caps_lock_on;
 pub use live::{capture_window, list_windows};
 pub use ocr::ocr;
 pub use random::random;
+pub use uia::WindowText;

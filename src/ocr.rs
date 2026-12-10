@@ -127,7 +127,9 @@ pub fn recognize_robust(rec: &dyn Recognizer, img: &Rgba) -> Result<OcrPage, Ocr
 
     // Second engine: Windows OCR drops some lines entirely (runs of one
     // digit) and misreads others. PaddleOCR's reading is a pass of its own
-    // (detection runs on it too) and fills the gaps in the merged text.
+    // (detection runs on it too) and fills the gaps in the merged text. It
+    // reads every page: gated to the areas Windows OCR doubted, it lost
+    // detections on all test corpora (docs/decisions.md).
     let second = {
         let _lease = MemoryLease::take(crate::paddle::memory_needed(img));
         crate::paddle::read_page(img)
@@ -141,6 +143,38 @@ pub fn recognize_robust(rec: &dyn Recognizer, img: &Rgba) -> Result<OcrPage, Ocr
     let read: Vec<PixelRect> = merged.iter().flatten().map(|w| w.rect).collect();
     let unread = unread_regions(img, &read);
     Ok(OcrPage { language: rec.language(), lines: merged, passes, unread })
+}
+
+/// Whether a word read by OCR could be (part of) a value: it holds a digit
+/// or '@', or signs between letters ("rossi.fake", "a_b", "x*y": an
+/// address or key misread). Plain words, also with a comma or a full stop
+/// after them, are not.
+pub fn valuable(t: &str) -> bool {
+    let c: Vec<char> = t.chars().collect();
+    // A run of signs between letters counts too ("rossi.-:a": a selection
+    // edge garbled the '.' and '@').
+    let inner = c.iter().position(|c| c.is_alphanumeric()).zip(c.iter().rposition(|c| c.is_alphanumeric()));
+    c.iter().any(|c| c.is_ascii_digit() || *c == '@')
+        || inner.is_some_and(|(a, b)| c[a..b].iter().any(|c| !c.is_alphanumeric() && !c.is_whitespace()))
+}
+
+/// Boxes of value-like words ([`valuable`]) that two readings put on the
+/// same spot with different text.
+pub fn disagreements(readings: &[Vec<Vec<OcrWord>>]) -> Vec<PixelRect> {
+    let mut out = Vec::new();
+    for (i, a) in readings.iter().enumerate() {
+        for b in &readings[i + 1..] {
+            for wa in a.iter().flatten() {
+                for wb in b.iter().flatten() {
+                    if same_spot(&wa.rect, &wb.rect) && wa.text != wb.text && (valuable(&wa.text) || valuable(&wb.text))
+                    {
+                        out.push(wa.rect.union(&wb.rect));
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Image preparation for one OCR pass.
@@ -319,7 +353,7 @@ const JOIN_GAP: f32 = 0.3;
 
 /// Characters that hold a URL, address or token together: a single space
 /// next to one (OCR's doing) doesn't end the token.
-const TOKEN_SEPARATORS: [char; 5] = ['.', '/', '@', '_', '-'];
+pub const TOKEN_SEPARATORS: [char; 5] = ['.', '/', '@', '_', '-'];
 
 /// Ink runs at least this long (horizontal or vertical) are rules, table
 /// borders or frames, not glyphs.

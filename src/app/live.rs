@@ -5,7 +5,7 @@ use super::{IvredApp, Lock};
 use crate::style;
 use crate::widgets::{self, Kind};
 use eframe::egui::{self, Align, Layout, RichText, ViewportBuilder, ViewportId};
-use ivred::live::{Frame, Session, Status};
+use ivred::live::{Find, Frame, Session, Status, TextReader};
 use ivred::platform::{self, WindowId};
 use ivred::tokens::{size, space};
 use std::sync::Arc;
@@ -39,7 +39,9 @@ impl IvredApp {
     fn start_live(&mut self, id: WindowId, title: String) {
         let enabled = self.enabled.iter().filter(|(_, on)| **on).map(|(id, _)| id.to_string()).collect();
         let registry = ivred::detect::Registry::with_my_info(&self.my_info);
-        let session = Session::start(move || platform::capture_window(id), ivred::live::ocr_frame, registry, enabled);
+        let text = move || platform::WindowText::new(id).map(|t| Box::new(move |f: Find| t.read(f)) as TextReader);
+        let session =
+            Session::start(move || platform::capture_window(id), ivred::live::ocr_frame, text, registry, enabled);
         self.live = Some(Live { session, title, texture: None, shown: None });
     }
 

@@ -62,6 +62,10 @@ windows = { version = "0.101", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# Examples only (Live mode measurements: peak memory).
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.101", features = ["Win32_System_ProcessStatus"] }
+
 [profile.release]
 opt-level = 3
 lto = true

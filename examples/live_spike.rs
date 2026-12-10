@@ -13,10 +13,15 @@
 //!   missed  = a secret fully visible but not detected (recall, as in files)
 //! and reports latency (capture to mirror) and throughput.
 //!
-//!   cargo run --release --example live_spike -- [seconds] [one|full] [select]
+//!   cargo run --release --example live_spike -- [seconds] [one|full] [flags]
+//!   cargo run --release --example live_spike -- [seconds per case] matrix
 //!
-//! `select` also draws a moving text selection (the system highlight
-//! colours, starting and ending mid-line, as a mouse drag does).
+//! Flags (any of, joined by commas): `select` draws a moving text selection
+//! (the system highlight colours, starting and ending mid-line, as a mouse
+//! drag does), `dark` a dark theme, `mono` a code font (Consolas, as in
+//! Notepad), `indent` indents lines by spaces and tabs, `caret` a blinking
+//! caret right before, after or inside values. `matrix` runs every case
+//! the rc1 manual test found leaks in, one after the other.
 
 #[cfg(windows)]
 fn main() {
@@ -33,7 +38,7 @@ mod spike {
     use ivred::detect::Registry;
     use ivred::ocr::Passes;
     use ivred::raster::{PixelRect, Rgba};
-    use std::sync::atomic::{AtomicI32, AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
     use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Gdi::*;
@@ -41,8 +46,19 @@ mod spike {
     use windows::Win32::UI::WindowsAndMessaging::*;
     use windows::core::w;
 
-    const W: i32 = 1100;
-    const H: i32 = 640;
+    static WIDTH: AtomicI32 = AtomicI32::new(1100);
+    static HEIGHT: AtomicI32 = AtomicI32::new(640);
+    /// Copies of the text side by side (perf mode fills wide windows).
+    static COLUMNS: AtomicI32 = AtomicI32::new(1);
+    static SCROLL: AtomicBool = AtomicBool::new(true);
+
+    fn w() -> i32 {
+        WIDTH.load(Ordering::SeqCst)
+    }
+
+    fn h() -> i32 {
+        HEIGHT.load(Ordering::SeqCst)
+    }
     const LINE: i32 = 30;
     const FONT_PX: i32 = 20;
     /// Pixels scrolled per tick, ticks per second: a slow chat scroll.
@@ -53,7 +69,52 @@ mod spike {
     /// The scroll offset of the frame last drawn.
     static PAINTED: AtomicI32 = AtomicI32::new(-1);
     static SOURCE: AtomicIsize = AtomicIsize::new(0);
-    static SELECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static SELECT: AtomicBool = AtomicBool::new(false);
+    static DARK: AtomicBool = AtomicBool::new(false);
+    static MONO: AtomicBool = AtomicBool::new(false);
+    static INDENT: AtomicBool = AtomicBool::new(false);
+    static CARET: AtomicBool = AtomicBool::new(false);
+
+    /// Page and text colours (COLORREF, 0x00BBGGRR).
+    fn colours() -> (u32, u32) {
+        if DARK.load(Ordering::SeqCst) {
+            (0x0027_2727, 0x00E6_E6E6)
+        } else {
+            unsafe { (GetSysColor(COLOR_WINDOW), 0x0078_3C14) }
+        }
+    }
+
+    /// The caret: the text colour one step off, so the check can tell it from text.
+    fn caret_colour() -> u32 {
+        colours().1 ^ 0x01
+    }
+
+    /// Left edge of line `i`'s text: some lines indented by spaces or a tab.
+    fn indent(i: usize) -> i32 {
+        20 + if INDENT.load(Ordering::SeqCst) { [0, 36, 72, 18][i % 4] } else { 0 }
+    }
+
+    fn font() -> HFONT {
+        let face = if MONO.load(Ordering::SeqCst) { w!("Consolas") } else { w!("Segoe UI") };
+        unsafe {
+            CreateFontW(
+                FONT_PX,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                0,
+                face,
+            )
+        }
+    }
 
     /// The selection at scroll offset `off`: (first line, first char, last line, end char).
     fn selection(off: i32, lines: &[(String, Option<std::ops::Range<usize>>)]) -> (usize, usize, usize, usize) {
@@ -106,8 +167,10 @@ mod spike {
         unsafe {
             match msg {
                 WM_TIMER => {
-                    OFFSET.fetch_add(STEP, Ordering::SeqCst);
-                    let _ = InvalidateRect(Some(hwnd), None, true);
+                    if SCROLL.load(Ordering::SeqCst) {
+                        OFFSET.fetch_add(STEP, Ordering::SeqCst);
+                        let _ = InvalidateRect(Some(hwnd), None, true);
+                    }
                     LRESULT(0)
                 }
                 WM_PAINT => {
@@ -116,38 +179,55 @@ mod spike {
                     // Drawn off screen, then copied in one go: a capture never
                     // sees a half-drawn frame.
                     let dc = CreateCompatibleDC(Some(screen));
-                    let bmp = CreateCompatibleBitmap(screen, W, H);
+                    let (ww, hh) = (w(), h());
+                    let bmp = CreateCompatibleBitmap(screen, ww, hh);
                     let old_bmp = SelectObject(dc, bmp.into());
-                    let all_rect = windows::Win32::Foundation::RECT { left: 0, top: 0, right: W, bottom: H };
-                    FillRect(dc, &all_rect, GetSysColorBrush(COLOR_WINDOW));
-                    let font = CreateFontW(
-                        FONT_PX,
-                        0,
-                        0,
-                        0,
-                        400,
-                        0,
-                        0,
-                        0,
-                        DEFAULT_CHARSET,
-                        OUT_DEFAULT_PRECIS,
-                        CLIP_DEFAULT_PRECIS,
-                        CLEARTYPE_QUALITY,
-                        0,
-                        w!("Segoe UI"),
-                    );
+                    let all_rect = windows::Win32::Foundation::RECT { left: 0, top: 0, right: ww, bottom: hh };
+                    let (page, ink) = colours();
+                    let bg = CreateSolidBrush(windows::Win32::Foundation::COLORREF(page));
+                    FillRect(dc, &all_rect, bg);
+                    let _ = DeleteObject(bg.into());
+                    SetBkColor(dc, windows::Win32::Foundation::COLORREF(page));
+                    let font = font();
                     let old = SelectObject(dc, font.into());
-                    // Dark blue, not black: in the mirror, black means blacked out.
-                    SetTextColor(dc, windows::Win32::Foundation::COLORREF(0x0078_3C14));
+                    // Dark blue (light grey when dark), not black: in the mirror, black means blacked out.
+                    SetTextColor(dc, windows::Win32::Foundation::COLORREF(ink));
                     let off = OFFSET.load(Ordering::SeqCst);
                     let all = lines();
                     let total = all.len() as i32 * LINE;
                     let sel = SELECT.load(Ordering::SeqCst).then(|| selection(off, &all));
                     for (i, (text, _)) in all.iter().enumerate() {
                         let y = (i as i32 * LINE - off).rem_euclid(total) - LINE;
-                        if (-LINE..H).contains(&y) {
+                        if (-LINE..hh).contains(&y) {
                             let t = wide(text);
-                            let _ = TextOutW(dc, 20, y, &t);
+                            let x0 = indent(i);
+                            let _ = TextOutW(dc, x0, y, &t);
+                            let cols = COLUMNS.load(Ordering::SeqCst);
+                            for c in 1..cols {
+                                let _ = TextOutW(dc, x0 + c * ww / cols, y, &t);
+                            }
+                            if CARET.load(Ordering::SeqCst)
+                                && (off / (STEP * 5)) % 2 == 0
+                                && let Some(r) = &all[i].1
+                            {
+                                // Right before the value, right after it, or inside it.
+                                let at = match (off / (STEP * 10) + i as i32) % 3 {
+                                    0 => r.start,
+                                    1 => r.end,
+                                    _ => r.start + (r.end - r.start) / 2,
+                                };
+                                let mut size = windows::Win32::Foundation::SIZE::default();
+                                let _ = GetTextExtentPoint32W(dc, &t[..at], &mut size);
+                                let c = CreateSolidBrush(windows::Win32::Foundation::COLORREF(caret_colour()));
+                                let cr = windows::Win32::Foundation::RECT {
+                                    left: x0 + size.cx,
+                                    top: y + 1,
+                                    right: x0 + size.cx + 2,
+                                    bottom: y + LINE - 3,
+                                };
+                                FillRect(dc, &cr, c);
+                                let _ = DeleteObject(c.into());
+                            }
                             let Some((first, a, last, b)) = sel else { continue };
                             let inside =
                                 if first <= last { (first..=last).contains(&i) } else { i >= first || i <= last };
@@ -157,9 +237,9 @@ mod spike {
                             let x_of = |n: usize| {
                                 let mut size = windows::Win32::Foundation::SIZE::default();
                                 let _ = GetTextExtentPoint32W(dc, &t[..n], &mut size);
-                                20 + size.cx
+                                x0 + size.cx
                             };
-                            let from = if i == first { x_of(a) } else { 20 };
+                            let from = if i == first { x_of(a) } else { x0 };
                             let to = if i == last { x_of(b.min(t.len())) } else { x_of(t.len()) + 8 };
                             let r =
                                 windows::Win32::Foundation::RECT { left: from, top: y, right: to, bottom: y + LINE };
@@ -168,7 +248,7 @@ mod spike {
                             SetTextColor(dc, windows::Win32::Foundation::COLORREF(GetSysColor(COLOR_HIGHLIGHTTEXT)));
                             let _ = ExtTextOutW(
                                 dc,
-                                20,
+                                x0,
                                 y,
                                 ETO_CLIPPED,
                                 Some(&r),
@@ -176,12 +256,13 @@ mod spike {
                                 t.len() as u32,
                                 None,
                             );
-                            SetTextColor(dc, windows::Win32::Foundation::COLORREF(0x0078_3C14));
+                            SetTextColor(dc, windows::Win32::Foundation::COLORREF(ink));
+                            SetBkMode(dc, OPAQUE);
                         }
                     }
                     SelectObject(dc, old);
                     let _ = DeleteObject(font.into());
-                    let _ = BitBlt(screen, 0, 0, W, H, Some(dc), 0, 0, SRCCOPY);
+                    let _ = BitBlt(screen, 0, 0, ww, hh, Some(dc), 0, 0, SRCCOPY);
                     SelectObject(dc, old_bmp);
                     let _ = DeleteObject(bmp.into());
                     let _ = DeleteDC(dc);
@@ -217,10 +298,10 @@ mod spike {
                 class,
                 w!("Live spike: source (fake data)"),
                 WS_POPUP | WS_VISIBLE,
-                40,
-                40,
-                W,
-                H,
+                0,
+                0,
+                w(),
+                h(),
                 None,
                 None,
                 Some(inst.into()),
@@ -245,22 +326,7 @@ mod spike {
         let total = all.len() as i32 * LINE;
         unsafe {
             let dc = GetDC(None);
-            let font = CreateFontW(
-                FONT_PX,
-                0,
-                0,
-                0,
-                400,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                0,
-                w!("Segoe UI"),
-            );
+            let font = font();
             let old = SelectObject(dc, font.into());
             let width = |s: &str| {
                 let mut size = windows::Win32::Foundation::SIZE::default();
@@ -273,10 +339,10 @@ mod spike {
                 .filter_map(|(i, (text, secret))| {
                     let r = secret.clone()?;
                     let y = (i as i32 * LINE - off).rem_euclid(total) - LINE;
-                    if y < 0 || y + FONT_PX + 4 > H {
+                    if y < 0 || y + FONT_PX + 4 > h() {
                         return None;
                     }
-                    let x = 20.0 + width(&text[..r.start]);
+                    let x = indent(i) as f32 + width(&text[..r.start]);
                     Some((text[r.clone()].to_string(), PixelRect::new(x, y as f32, width(&text[r]), FONT_PX as f32)))
                 })
                 .collect();
@@ -293,7 +359,8 @@ mod spike {
     /// that is neither the window colour nor the highlight colour.
     fn visible_ink(source: &Rgba, mirror: &Rgba, r: &PixelRect) -> f32 {
         let rgb = |c: u32| [(c & 0xff) as i32, ((c >> 8) & 0xff) as i32, ((c >> 16) & 0xff) as i32];
-        let (window, highlight) = unsafe { (rgb(GetSysColor(COLOR_WINDOW)), rgb(GetSysColor(COLOR_HIGHLIGHT))) };
+        let (window, highlight) = unsafe { (rgb(colours().0), rgb(GetSysColor(COLOR_HIGHLIGHT))) };
+        let caret = rgb(caret_colour());
         let far = |p: &[u8], c: [i32; 3]| p.iter().zip(c).map(|(&v, c)| (i32::from(v) - c).abs()).sum::<i32>() > 150;
         let (mut ink, mut shown) = (0u32, 0u32);
         let ys = (r.y - 4.0).max(0.0) as u32..((r.bottom() + 6.0) as u32).min(source.height);
@@ -301,7 +368,8 @@ mod spike {
             for x in (r.x - 2.0).max(0.0) as u32..((r.right() + 2.0) as u32).min(source.width) {
                 let i = ((y * source.width + x) * 4) as usize;
                 let p = &source.pixels[i..i + 3];
-                if far(p, window) && far(p, highlight) {
+                let is_caret = p.iter().zip(caret).all(|(&v, c)| i32::from(v) == c);
+                if far(p, window) && far(p, highlight) && !is_caret {
                     ink += 1;
                     shown += u32::from(mirror.pixels[i..i + 3] != [0, 0, 0]);
                 }
@@ -310,61 +378,76 @@ mod spike {
         shown as f32 / ink.max(1) as f32
     }
 
-    pub fn run() {
-        let secs: u64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(30);
-        let passes = match std::env::args().nth(2).as_deref() {
-            Some("full") => Passes::Full,
-            _ => Passes::One,
-        };
-        SELECT.store(std::env::args().nth(3).as_deref() == Some("select"), Ordering::SeqCst);
-        std::thread::spawn(source_window);
-        while SOURCE.load(Ordering::SeqCst) == 0 {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        std::thread::sleep(Duration::from_millis(500));
-        let hwnd = HWND(SOURCE.load(Ordering::SeqCst) as *mut _);
-        let registry = Registry::with_default_rules();
+    /// What one case found.
+    #[derive(Default)]
+    struct Stats {
+        frames: u32,
+        idle: u32,
+        torn: u32,
+        failed: u32,
+        seen: u32,
+        leaked: u32,
+        missed: u32,
+        shown: u32,
+        latency: Vec<f64>,
+    }
 
-        let (mut frames, mut torn, mut leaked, mut missed, mut seen, mut dumps, mut failed) = (0, 0, 0, 0, 0, 0, 0);
-        let mut shown = 0; // values with ink visible in the mirror, detected or not
-        let mut latency = Vec::new();
+    fn set_flags(flags: &str) {
+        let on = |f: &str| flags.split(',').any(|x| x == f);
+        SELECT.store(on("select"), Ordering::SeqCst);
+        DARK.store(on("dark"), Ordering::SeqCst);
+        MONO.store(on("mono"), Ordering::SeqCst);
+        INDENT.store(on("indent"), Ordering::SeqCst);
+        CARET.store(on("caret"), Ordering::SeqCst);
+    }
+
+    fn case(secs: u64, passes: Passes, hwnd: HWND, registry: &Registry) -> Stats {
+        let mut st = Stats::default();
+        let mut dumps = 0;
+        let mut mirror = ivred::live::Mirror::new();
+        let none = ivred::platform::TextLayout::default();
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(secs) {
             let t0 = Instant::now();
             let before = PAINTED.load(Ordering::SeqCst);
             let Some(img) = ivred::platform::capture_window(hwnd.0 as ivred::platform::WindowId) else {
-                failed += 1; // the mirror pauses
-                frames += 1;
+                st.failed += 1; // the mirror pauses
+                st.frames += 1;
                 continue;
             };
             let after = PAINTED.load(Ordering::SeqCst);
+            if mirror.unchanged(&img) {
+                st.idle += 1; // the last frame stays up; it was checked
+                continue;
+            }
             let page = match passes {
                 Passes::One => ivred::live::ocr_frame(&img),
                 _ => ivred::platform::ocr_with(&img, passes),
             }
             .expect("OCR language installed");
-            let f = ivred::live::redact_frame(&img, &page, &registry, &|_| true);
-            let (mirror, boxes) = (f.image, f.boxes);
-            // The mirror would show `mirror` now, and only now.
-            latency.push(t0.elapsed().as_secs_f64() * 1000.0);
-            frames += 1;
+            // The test window has no UI Automation text: this checks OCR alone.
+            let f = mirror.redact(&img, &page, registry, &|_| true, &none);
+            let (mirror_img, boxes) = (f.image, f.boxes);
+            // The mirror would show `mirror_img` now, and only now.
+            st.latency.push(t0.elapsed().as_secs_f64() * 1000.0);
+            st.frames += 1;
             if before != after {
-                torn += 1; // scrolled while capturing: layout unknown
+                st.torn += 1; // scrolled while capturing: layout unknown
                 continue;
             }
             let mut bad = Vec::new();
             for (value, r) in secret_rects(before) {
-                seen += 1;
+                st.seen += 1;
                 let detected =
                     boxes.iter().any(|b| b.x < r.right() && r.x < b.right() && b.y < r.bottom() && r.y < b.bottom());
-                let visible = visible_ink(&img, &mirror, &r) > 0.02;
-                shown += i32::from(visible);
+                let visible = visible_ink(&img, &mirror_img, &r) > 0.02;
+                st.shown += u32::from(visible);
                 // A detected value with more than a speck of its ink still shown.
                 if detected && visible {
-                    leaked += 1;
+                    st.leaked += 1;
                     bad.push(format!("leaked {value}"));
                 } else if !detected {
-                    missed += 1;
+                    st.missed += 1;
                     bad.push(format!("missed {value}{}", if visible { " (shown)" } else { "" }));
                 }
             }
@@ -374,20 +457,22 @@ mod spike {
                 && dumps < 4
             {
                 dumps += 1;
-                println!("frame {frames}: {}", bad.join(", "));
+                let n = st.frames;
+                println!("frame {n}: {}", bad.join(", "));
                 println!("  unread {:?}", page.unread);
                 if let Ok(word) = std::env::var("LIVE_SPIKE_SHOW") {
                     let text = ivred::ocr::OcrText::new(&page.lines);
                     text.text.lines().filter(|l| l.contains(&word)).for_each(|l| println!("  read {l:?}"));
                 }
-                image::RgbaImage::from_raw(W as u32, H as u32, img.pixels.to_vec())
-                    .expect("size")
-                    .save(format!("{dir}/source{frames}.png"))
-                    .expect("saved");
-                image::RgbaImage::from_raw(W as u32, H as u32, ivred::live::flatten(&img).pixels.to_vec())
-                    .expect("size")
-                    .save(format!("{dir}/flat{frames}.png"))
-                    .expect("saved");
+                let save = |name: &str, px: &[u8]| {
+                    image::RgbaImage::from_raw(w() as u32, h() as u32, px.to_vec())
+                        .expect("size")
+                        .save(format!("{dir}/{name}{n}.png"))
+                        .expect("saved")
+                };
+                save("source", &img.pixels);
+                save("flat", &ivred::live::flatten(&img, &page.passes[0]).pixels);
+                save("frame", &mirror_img.pixels);
                 for lines in std::iter::once(&page.lines).chain(&page.passes) {
                     let text = ivred::ocr::OcrText::new(lines);
                     for m in registry.scan(&text.text, ivred::detect::Source::Ocr, |_| true) {
@@ -395,19 +480,156 @@ mod spike {
                         println!("  {} {:?} after {:?}", m.rule_id, &text.text[m.range.clone()], line);
                     }
                 }
-                let path = format!("{dir}/frame{frames}.png");
-                image::RgbaImage::from_raw(W as u32, H as u32, mirror.pixels.to_vec())
-                    .expect("size")
-                    .save(path)
-                    .expect("saved");
             }
         }
-        latency.sort_by(f64::total_cmp);
-        let pct = |p: f64| latency[((latency.len() - 1) as f64 * p) as usize];
-        println!("passes: {passes:?}  frames: {frames} in {secs} s ({:.1} fps)", frames as f64 / secs as f64);
-        println!("latency ms: p50 {:.0}  p95 {:.0}  max {:.0}", pct(0.5), pct(0.95), pct(1.0));
-        println!("checked frames: {} (torn: {torn}, capture failed: {failed})", frames - torn - failed);
-        println!("secrets on screen: {seen}  leaked: {leaked}  missed (not detected): {missed}");
-        println!("visible in the mirror (detected or not): {shown}");
+        st
+    }
+
+    fn report(label: &str, secs: u64, st: &mut Stats) {
+        st.latency.sort_by(f64::total_cmp);
+        let pct = |p: f64| st.latency.get(((st.latency.len().max(1) - 1) as f64 * p) as usize).copied().unwrap_or(0.0);
+        println!(
+            "| {label} | {secs} s | {} | {} | {} | {} | {} | {:.0} / {:.0} |",
+            st.frames,
+            st.idle,
+            st.seen,
+            st.shown,
+            st.leaked,
+            pct(0.5),
+            pct(0.95)
+        );
+        if st.missed > 0 || st.torn > 0 || st.failed > 0 {
+            println!("|   (not detected: {}, torn: {}, capture failed: {}) |", st.missed, st.torn, st.failed);
+        }
+    }
+
+    /// CPU time of this process so far (all threads), in seconds.
+    fn cpu_seconds() -> f64 {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let (mut a, mut b, mut k, mut u) =
+            (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        unsafe {
+            let _ = GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut k, &mut u);
+        }
+        let t = |f: FILETIME| ((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)) as f64 / 1e7;
+        t(k) + t(u)
+    }
+
+    /// Working set now and at its peak, in MB.
+    fn memory_mb() -> (f64, f64) {
+        use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        let mut m = PROCESS_MEMORY_COUNTERS { cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
+        unsafe {
+            let _ = GetProcessMemoryInfo(GetCurrentProcess(), &mut m, m.cb);
+        }
+        (m.WorkingSetSize as f64 / 1e6, m.PeakWorkingSetSize as f64 / 1e6)
+    }
+
+    /// The app's Live mode (`live::Session`: capture, OCR, idle detection)
+    /// on the test window for `secs`: frames shown, time per frame, CPU.
+    fn perf(secs: u64, hwnd: HWND) {
+        let id = hwnd.0 as ivred::platform::WindowId;
+        let registry = Registry::with_default_rules();
+        let rules: Vec<String> = registry.rules().iter().map(|r| r.id().to_string()).collect();
+        let (cpu0, t0) = (cpu_seconds(), Instant::now());
+        let session = ivred::live::Session::start(
+            move || ivred::platform::capture_window(id),
+            ivred::live::ocr_frame,
+            || None,
+            registry,
+            rules,
+        );
+        let (mut shown, mut took): (Option<std::sync::Arc<ivred::live::Frame>>, Vec<f64>) = (None, Vec::new());
+        while t0.elapsed() < Duration::from_secs(secs) {
+            if let ivred::live::Status::Live(f) = session.status()
+                && !shown.as_ref().is_some_and(|s| std::sync::Arc::ptr_eq(s, &f))
+            {
+                took.push(f.took.as_secs_f64() * 1000.0);
+                shown = Some(f);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(session);
+        let (cpu, wall) = (cpu_seconds() - cpu0, t0.elapsed().as_secs_f64());
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
+        took.sort_by(f64::total_cmp);
+        let pct = |p: f64| took.get(((took.len().max(1) - 1) as f64 * p) as usize).copied().unwrap_or(0.0);
+        let (now, peak) = memory_mb();
+        println!(
+            "| {}x{} {} | {} frames ({:.1}/s) | {:.0} / {:.0} ms | {:.0}% of one core ({:.1}% of {cores} threads) | {now:.0} MB ({peak:.0} peak) |",
+            w(),
+            h(),
+            if SCROLL.load(Ordering::SeqCst) { "scrolling" } else { "still" },
+            took.len(),
+            took.len() as f64 / wall,
+            pct(0.5),
+            pct(0.95),
+            cpu / wall * 100.0,
+            cpu / wall * 100.0 / cores,
+        );
+    }
+
+    pub fn run() {
+        let secs: u64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(30);
+        let arg = std::env::args().nth(2).unwrap_or_default();
+        // perf <W>x<H> [still]: the app's Live session on a window that size.
+        if arg == "perf" {
+            let size = std::env::args().nth(3).unwrap_or_else(|| "1920x1080".into());
+            let (ww, hh) =
+                size.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).expect("WxH");
+            WIDTH.store(ww, Ordering::SeqCst);
+            HEIGHT.store(hh, Ordering::SeqCst);
+            COLUMNS.store((ww / 600).max(1), Ordering::SeqCst);
+            SCROLL.store(std::env::args().nth(4).as_deref() != Some("still"), Ordering::SeqCst);
+            std::thread::spawn(source_window);
+            while SOURCE.load(Ordering::SeqCst) == 0 {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            perf(secs, HWND(SOURCE.load(Ordering::SeqCst) as *mut _));
+            return;
+        }
+        let passes = if arg == "full" { Passes::Full } else { Passes::One };
+        let cases: Vec<String> = if arg == "matrix" {
+            [
+                "",
+                "select",
+                "dark",
+                "dark,select",
+                "mono,dark,select",
+                "mono,dark,indent,select,caret",
+                "mono,indent,caret",
+                "mono,select,caret",
+                "dark,indent,caret",
+                "mono,dark,indent,caret",
+            ]
+            .map(String::from)
+            .to_vec()
+        } else {
+            vec![std::env::args().nth(3).unwrap_or_default()]
+        };
+        set_flags(&cases[0]);
+        std::thread::spawn(source_window);
+        while SOURCE.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let hwnd = HWND(SOURCE.load(Ordering::SeqCst) as *mut _);
+        let registry = Registry::with_default_rules();
+        println!("passes: {passes:?}");
+        println!(
+            "| Case | Time | Frames | Idle | Values on screen | Visible in mirror | Leaked (detected but shown) | ms p50 / p95 |"
+        );
+        println!("|---|---:|---:|---:|---:|---:|---:|---:|");
+        let mut total = 0;
+        for c in &cases {
+            set_flags(c);
+            std::thread::sleep(Duration::from_millis(500));
+            let mut st = case(secs, passes, hwnd, &registry);
+            total += st.shown + st.leaked;
+            report(if c.is_empty() { "plain" } else { c }, secs, &mut st);
+        }
+        println!("visible or leaked, all cases: {total}");
     }
 }

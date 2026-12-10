@@ -130,6 +130,32 @@ pub fn capture_window(id: WindowId) -> Option<crate::raster::Rgba> {
     imp::capture_window(id)
 }
 
+/// What a window reports about its own text (Live mode), in client pixels.
+#[derive(Default, Debug, Clone)]
+pub struct TextLayout {
+    /// Boxes over the values picked from the window's text.
+    pub values: Vec<crate::raster::PixelRect>,
+    /// Controls (buttons, tabs, menu items, labels) whose whole text the
+    /// window reported: OCR need not guess at what they show.
+    pub known: Vec<crate::raster::PixelRect>,
+}
+
+/// Live mode: reads a window's text through the OS accessibility interface.
+/// Create it on the thread that uses it.
+pub struct WindowText(imp::WindowText);
+
+impl WindowText {
+    pub fn new(id: WindowId) -> Option<Self> {
+        imp::WindowText::new(id).map(Self)
+    }
+
+    /// Boxes over the parts of the window's visible text that `find` picks
+    /// (byte ranges of the text it is given), and the areas whose text is known.
+    pub fn read(&self, find: &dyn Fn(&str) -> Vec<std::ops::Range<usize>>) -> TextLayout {
+        self.0.read(find)
+    }
+}
+
 /// Turns capture protection on or off for the app window.
 pub fn set_capture_protection(owner: WindowId, on: bool) -> CaptureProtection {
     imp::set_capture_protection(owner, on)

@@ -48,6 +48,18 @@ pub fn capture_window(_id: WindowId) -> Option<crate::raster::Rgba> {
     None
 }
 
+pub struct WindowText;
+
+impl WindowText {
+    pub fn new(_id: WindowId) -> Option<Self> {
+        None
+    }
+
+    pub fn read(&self, _find: &dyn Fn(&str) -> Vec<std::ops::Range<usize>>) -> super::TextLayout {
+        super::TextLayout::default()
+    }
+}
+
 pub fn set_capture_protection(_owner: WindowId, _on: bool) -> super::CaptureProtection {
     super::CaptureProtection::Unavailable
 }

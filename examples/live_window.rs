@@ -14,7 +14,10 @@ fn main() {
     let t0 = std::time::Instant::now();
     let page = ivred::live::ocr_frame(&img).expect("OCR language installed");
     let registry = ivred::detect::Registry::with_default_rules();
-    let frame = ivred::live::redact_frame(&img, &page, &registry, &|_| true);
+    let find = |t: &str| registry.scan(t, ivred::detect::Source::Ocr, |_| true).into_iter().map(|m| m.range).collect();
+    let layout = ivred::platform::WindowText::new(id).map(|t| t.read(&find)).unwrap_or_default();
+    println!("window text: {} values, {} known areas", layout.values.len(), layout.known.len());
+    let frame = ivred::live::redact_frame(&img, &page, &registry, &|_| true, &layout, &[]);
     println!("{name}: {}x{}, {} ms", img.width, img.height, t0.elapsed().as_millis());
     let text = ivred::ocr::OcrText::new(&page.lines);
     println!("{}", text.text.as_str());
@@ -24,6 +27,13 @@ fn main() {
     println!("unread: {:?}", page.unread);
     image::RgbaImage::from_raw(img.width, img.height, frame.image.pixels.to_vec())
         .expect("size")
-        .save(out)
+        .save(&out)
         .expect("saved");
+    // LIVE_WINDOW_RAW=1: the capture as it is, next to the frame.
+    if std::env::var("LIVE_WINDOW_RAW").is_ok() {
+        image::RgbaImage::from_raw(img.width, img.height, img.pixels.to_vec())
+            .expect("size")
+            .save(format!("{out}.raw.png"))
+            .expect("saved");
+    }
 }
